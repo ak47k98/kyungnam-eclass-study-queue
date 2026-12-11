@@ -2,20 +2,39 @@
 <html lang="zh-CN">
 <head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>e-Class 学习队列</title><link rel="stylesheet" href="dashboard.css"><link rel="stylesheet" href="dashboard-extra.css"></head>
 <body>
-  <aside class="sidebar"><a class="brand" href="dashboard.html"><span class="brand-icon">e</span><span data-ky="brand">学习队列</span></a><span class="university">KYUNGNAM UNIVERSITY</span><nav><span class="nav-active">▤ &nbsp; <span data-ky="nav">课程与队列</span></span></nav><div class="sidebar-footer"><span class="dot"></span><span id="sidebar-footer-text" data-ky="sidebar.normal">正式模式 · 按所选范围运行</span></div></aside>
+  <aside class="sidebar"><a class="brand" href="dashboard.html"><span class="brand-icon">e</span><span data-ky="brand">学习队列</span></a><span class="university">KYUNGNAM UNIVERSITY</span><nav><button type="button" class="nav-active" id="nav-queue" aria-pressed="true"><span class="nav-icon">▤</span><span data-ky="nav">课程与队列</span></button><button type="button" id="nav-help" aria-pressed="false"><span class="nav-icon">?</span><span data-ky="nav.help">使用说明</span></button></nav><div class="sidebar-footer"><span class="dot"></span><span id="sidebar-footer-text" data-ky="sidebar.normal">正式模式 · 按所选范围运行</span></div></aside>
   <main>
+    <div id="view-queue">
     <header><div><p class="eyebrow">E-CLASS / LEARNING QUEUE</p><h1 data-ky="hero.title">把未完成的课时，排清楚。</h1><p class="subtitle" data-ky="hero.subtitle">依据平台的视频完成勾筛选，已完成的课时自动跳过。</p></div><span class="chip" id="source">待连接</span></header>
     <div class="notice" role="status" id="message">自动跳过过期课时，默认静音连续播放其余未完成视频。完整播放与保存仍待核实，倍速不能保证缩短平台认可时间。</div>
     <section class="connection"><label for="source-tab">LMS 标签页</label><select id="source-tab"><option value="">请选择已打开的课程</option></select></section>
     <section class="controls" aria-label="运行设置">
       <div><span class="label" data-ky="scope.label">运行范围</span><div class="segments" role="group" aria-label="运行范围"><button class="selected" id="current" aria-pressed="true" data-ky="scope.current">仅当前课程</button><button id="global" aria-pressed="false" data-ky="scope.global">全局课程</button></div><p id="scope-note">正式范围：当前课程。</p></div>
       <div class="rate"><div class="label"><label for="rate" data-ky="rate.label">期望播放速度</label><output id="rate-label" for="rate" aria-label="已选择的期望倍速">1×</output></div><input type="range" id="rate" min="1" max="16" step="1" value="1"><span class="rate-ticks"><span>1×</span><span>8×</span><span>16×</span></span></div>
-      <div class="actions"><button id="scan" class="secondary" data-ky="action.scan">读取所选范围</button><button id="start" disabled class="primary" data-ky="action.start">开始队列</button><button id="stop" disabled class="secondary" data-ky="action.stop">停止并保存</button></div>
+      <div class="actions"><button id="scan" class="secondary" data-ky="action.scan">读取所选范围</button><button id="start" disabled class="primary" data-ky="action.start">开始队列</button><button id="stop" disabled class="secondary" data-ky="action.stop">停止并保存</button><button id="reset" disabled class="secondary" data-ky="action.reset">强制重置</button></div>
     </section>
     <section class="stats" aria-label="课程概况"><div><span data-ky="stats.total">视频课时</span><strong id="total">—</strong></div><div><span data-ky="stats.completed">已完成</span><strong id="completed">—</strong></div><div><span data-ky="stats.pending">待完成</span><strong id="pending">—</strong></div><div><span data-ky="stats.actual">实际播放速度</span><strong id="actual-rate" class="unverified">尚未播放</strong></div></section>
     <section id="catalog" class="catalog" aria-label="课程完成概况"></section>
     <section class="course-panel"><div class="course-heading"><div><span id="course-badge" class="chip subtle">—</span><h2 id="course-title">等待读取课程</h2><p data-ky="course.standard">完成标准：视频列表的完成勾</p></div><span id="queue-count" class="queue-count"></span></div><div id="lessons" aria-live="polite"></div><div id="empty" hidden data-ky="course.empty">该课程没有可播放的未完成课时。请核对未开放或未知状态。</div></section>
     <section class="run-panel"><h2 data-ky="run.title">运行记录</h2><p id="run-status">未运行</p><ol id="run-log"></ol></section>
     <footer data-ky="footer">1–16× 为期望媒体速度，尚未实测高倍速。平台要求足额学习时长，必要时会真实重复播放；每次保存后核对平台进度。媒体未加载、登录验证或保存异常时停止。请勿在队列运行期间切换其他 LMS 课程。</footer>
+    </div>
+    <div id="view-help" hidden>
+      <header><div><p class="eyebrow" data-ky="help.eyebrow">E-CLASS / 使用说明</p><h1 data-ky="help.title">使用说明</h1><p class="subtitle" data-ky="help.subtitle">第一次使用也能照着做。按顺序完成下面的步骤即可。</p></div><span class="chip" data-ky="help.level">零基础可用</span></header>
+      <article class="help">
+        <div class="help-tip" data-ky="help.tip">运行期间请不要关闭这个管理页面，也不要切换其他 LMS 课程。</div>
+        <section><h2 data-ky="help.what.title">这个工具是做什么的？</h2><p data-ky="help.what.body">它会自动播放课程里还没完成的视频，并在平台允许时保存进度。它不会替你答题，也不会伪造完成；是否完成只看平台视频列表里的勾。</p></section>
+        <section><h2 data-ky="help.prep.title">开始前准备</h2><ol><li data-ky="help.prep.1">一台能上网的电脑，使用 Edge 或 Chrome 浏览器。</li><li data-ky="help.prep.2">在浏览器里安装 Tampermonkey（油猴）扩展。</li><li data-ky="help.prep.3">安装本项目的脚本，并确认它在油猴里已启用。</li><li data-ky="help.prep.4">打开庆南 e-Class，登录自己的账号。</li></ol></section>
+        <section><h2 data-ky="help.step1.title">第 1 步：打开课程</h2><p data-ky="help.step1.body">进入要学习的课程，停在能看到视频课时列表的页面。</p></section>
+        <section><h2 data-ky="help.step2.title">第 2 步：打开学习队列</h2><p data-ky="help.step2.body">页面右下角有一个“学习队列”按钮，点它打开面板。也可以在 Tampermonkey 菜单里打开。</p></section>
+        <section><h2 data-ky="help.step3.title">第 3 步：选择范围</h2><p data-ky="help.step3.body">“仅当前课程”只处理当前这门课；“全局课程”会从门户首页逐门处理所有正规科目。第一次建议先用当前课程。</p></section>
+        <section><h2 data-ky="help.step4.title">第 4 步：读取课程</h2><p data-ky="help.step4.body">点“读取所选范围”。面板会列出未完成的视频课时，已完成的会自动跳过。</p></section>
+        <section><h2 data-ky="help.step5.title">第 5 步：开始播放</h2><p data-ky="help.step5.body">播放速度先保持 1×，点“开始队列”。脚本会新开一个工作窗口自动播放，原来的面板页要一直开着。</p></section>
+        <section><h2 data-ky="help.step6.title">第 6 步：等待完成</h2><p data-ky="help.step6.body">脚本会自动播放、保存并核对平台进度。不要关闭管理面板，不要切换到别的 LMS 课程；这段时间可以做别的事。</p></section>
+        <section><h2 data-ky="help.step7.title">第 7 步：结束与停止</h2><p data-ky="help.step7.body">想提前结束时，点“停止并保存”，等它完成保存和核对。队列跑完会自动停止。</p></section>
+        <section><h2 data-ky="help.faq.title">常见问题</h2><dl class="help-faq"><dt data-ky="help.faq.q1">视频没有加载出来，还会计时吗？</dt><dd data-ky="help.faq.a1">会。平台按页面在线的时长计算，保持播放页打开即可。</dd><dt data-ky="help.faq.q2">可以关掉电脑去睡觉吗？</dt><dd data-ky="help.faq.a2">不要关机，也不要关闭浏览器和工作窗口；可以让屏幕变暗。</dd><dt data-ky="help.faq.q3">为什么显示“部分未完成”？</dt><dd data-ky="help.faq.a3">可能有课时已过期、还没开放，或平台还没有更新完成勾。运行记录里会写明原因。</dd><dt data-ky="help.faq.q4">能从门户首页开始吗？</dt><dd data-ky="help.faq.a4">可以。把范围切到“全局课程”，从门户首页开始即可。</dd><dt data-ky="help.faq.q5">会不会改我的成绩？</dt><dd data-ky="help.faq.a5">不会。脚本只播放视频、点击平台自己的保存按钮，不写成绩接口。</dd><dt data-ky="help.faq.q6">卡住了怎么办？</dt><dd data-ky="help.faq.a6">点“停止并保存”，等提示完成后刷新页面再试。不要同时开多个队列。</dd></dl></section>
+        <section><h2 data-ky="help.notes.title">请记住</h2><ul><li data-ky="help.notes.1">只在自己的账号上使用。</li><li data-ky="help.notes.2">倍速只改变视频播放速度，平台是否认可足额时长由平台决定。</li><li data-ky="help.notes.3">运行期间不要切换其他 LMS 课程，也不要关闭管理页。</li><li data-ky="help.notes.4">完成与否以平台视频列表的完成勾为准。</li></ul></section>
+      </article>
+    </div>
   </main><script type="module" src="src/dashboard.mjs"></script>
 </body></html>

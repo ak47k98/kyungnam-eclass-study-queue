@@ -8,9 +8,9 @@ const file=new URL('../../outputs/kyungnam-study-queue.user.js',import.meta.url)
 const bundle=readFileSync(file,'utf8');
 const testBundle=bundle.replace(/kyBoot\(\);\s*\}\)\(\);\s*$/,
   `globalThis.testApi={start:kyStart,advance:kyAdvance,media:kyMedia,stop:kyStop,watchdog:kyParentWatchdog,
-    lang:{set:kySetLang,loc:kyLoc,t:kyT},
+    lang:{set:kySetLang,loc:kyLoc,t:kyT},ui:KY_UI,
     poll:()=>{const s=kyLoad();return kyPollAttendance(s,s.run,true);},parseUnit:kyParseUnitFragment,
-    commit:kySave,setup(p){readLmsPage=()=>p;clickCourseCard=(key)=>testCommands.push(['course',key]);clickVideoUnit=(id,expired)=>testCommands.push(['unit',id,expired]);saveAndExit=()=>testCommands.push(['save']);installPlaybackController=c=>{globalThis.__kyQueueController={token:c.token,stop(){}};testCommands.push(['player',c]);};kyMountPanel=()=>{};},boot:kyBoot};\n})();`);
+    commit:kySave,reset:kyForceReset,setup(p){readLmsPage=()=>p;clickCourseCard=(key)=>testCommands.push(['course',key]);clickVideoUnit=(id,expired)=>testCommands.push(['unit',id,expired]);saveAndExit=()=>testCommands.push(['save']);installPlaybackController=c=>{globalThis.__kyQueueController={token:c.token,stop(){}};testCommands.push(['player',c]);};kyMountPanel=()=>{};},courseClick:fn=>{clickCourseCard=fn;},boot:kyBoot};\n})();`);
 if(testBundle===bundle)throw new Error('Could not instrument userscript for isolated tests');
 const key='N0000B00000',origin='https://cyber.kyungnam.ac.kr';
 const lesson={id:'9000001',courseKey:key,title:'target',available:true,videoCompletion:'incomplete',url:origin+'/ilos/cls/st/activity/activity_form.acl?m=lecture_weeks&n=9000001'};
@@ -74,9 +74,76 @@ test('Tampermonkey tab metadata preserves one owner across real document restart
 test('global mode enumerates every course and a copied worker URL cannot acquire a second owner',()=>{
   const h=createHarness();h.values.set('kyungnam-queue-settings',{mode:'global',rate:1});
   h.page({kind:'home',courses:[]},origin+'/ilos/main/main_form.acl').api.start('scan');
-  const home={kind:'home',courses:[{key,allowed:true},{key:'OTHER',allowed:true}]};
+  const home={kind:'home',courses:[{key,allowed:true},{key,allowed:true},{key:'OTHER',allowed:true}]};
   h.page(home,h.opened[0].url,{}).boot();assert.deepEqual(h.state.run.courseKeys,[key,'OTHER']);assert.equal(h.commands.filter(x=>x[0]==='course').length,1);
   h.page(home,h.opened[0].url,{}).boot();assert.equal(h.commands.filter(x=>x[0]==='course').length,1);
+});
+
+test('a course without a readable lesson list is skipped after a grace period and the queue continues',()=>{
+  const h=createHarness();h.values.set('kyungnam-queue-settings',{mode:'global',rate:1});
+  h.page({kind:'home',courses:[]},origin+'/ilos/main/main_form.acl').api.start('scan');
+  const home={kind:'home',courses:[{key,allowed:true},{key:'OTHER',allowed:true}]};
+  const tab={};h.page(home,h.opened[0].url,tab).boot();
+  const courseUrl=origin+'/ilos/cls/st/submain/submain_form.acl',unreadable={kind:'course-detail',courseKey:key,lessons:[]};
+  h.page(unreadable,courseUrl,tab).boot();
+  assert.equal(h.state.run.phase,'course');assert.equal(h.state.run.issues.length,0);
+  h.state.run.courseDetailAt=Date.now()-11000;
+  h.page(unreadable,courseUrl,tab).boot();
+  assert.equal(h.state.run.issues.length,1);
+  assert.equal(h.state.run.issues[0].courseKey,key);assert.equal(h.state.run.issues[0].lessonId,null);
+  assert.match(h.state.run.issues[0].message,/课时列表无法读取/);
+  assert.equal(h.state.run.courseKey,'OTHER');assert.equal(h.state.run.status,'running');
+  assert.deepEqual(h.commands.at(-1),['navigate',origin+'/ilos/main/main_form.acl']);
+});
+
+test('a single course with no readable lesson list ends as partial and closes the worker',()=>{
+  const h=createHarness();h.values.set('kyungnam-queue-settings',{mode:'global',rate:1});
+  h.page({kind:'home',courses:[]},origin+'/ilos/main/main_form.acl').api.start('scan');
+  const home={kind:'home',courses:[{key,allowed:true}]};
+  const tab={};h.page(home,h.opened[0].url,tab).boot();
+  const courseUrl=origin+'/ilos/cls/st/submain/submain_form.acl',unreadable={kind:'course-detail',courseKey:key,lessons:[]};
+  h.page(unreadable,courseUrl,tab).boot();
+  h.state.run.courseDetailAt=Date.now()-11000;
+  h.page(unreadable,courseUrl,tab).boot();
+  assert.equal(h.state.run.status,'partial');assert.equal(h.closeCount,1);
+  assert.match(h.state.run.message,/部分课时/);
+});
+
+test('a failing course entry click is recorded against the course and the queue moves on',()=>{
+  const h=createHarness();h.values.set('kyungnam-queue-settings',{mode:'global',rate:1});
+  h.page({kind:'home',courses:[]},origin+'/ilos/main/main_form.acl').api.start('scan');
+  const home={kind:'home',courses:[{key,allowed:true},{key:'OTHER',allowed:true}]};
+  const tab={},first=h.page(home,h.opened[0].url,tab);
+  first.api.courseClick(()=>{throw new Error('首页没有找到课程入口。');});
+  first.boot();
+  assert.equal(h.state.run.issues.length,1);
+  assert.equal(h.state.run.issues[0].courseKey,key);assert.equal(h.state.run.issues[0].lessonId,null);
+  assert.match(h.state.run.issues[0].message,/进入课程失败/);
+  assert.equal(h.state.run.courseIndex,1);assert.equal(h.state.run.courseKey,'OTHER');
+});
+
+test('a course entry click that never navigates is skipped after the grace period',()=>{
+  const h=createHarness();h.values.set('kyungnam-queue-settings',{mode:'global',rate:1});
+  h.page({kind:'home',courses:[]},origin+'/ilos/main/main_form.acl').api.start('scan');
+  const home={kind:'home',courses:[{key,allowed:true},{key:'OTHER',allowed:true}]};
+  const tab={};h.page(home,h.opened[0].url,tab).boot();
+  assert.equal(h.state.run.phase,'course');
+  h.state.run.courseClickAt=Date.now()-21000;
+  h.page(home,h.opened[0].url,tab).boot();
+  assert.equal(h.state.run.issues.length,1);
+  assert.match(h.state.run.issues[0].message,/未跳转/);
+  assert.equal(h.state.run.courseKey,'OTHER');
+});
+
+test('global mode notes the separate non-regular course list without marking the run partial',()=>{
+  const h=createHarness();h.values.set('kyungnam-queue-settings',{mode:'global',rate:1});
+  h.page({kind:'home',courses:[]},origin+'/ilos/main/main_form.acl').api.start('scan');
+  const home={kind:'home',courses:[{key,allowed:true}]};
+  const tab={},first=h.page(home,h.opened[0].url,tab);
+  first.context.document={visibilityState:'visible',querySelector:s=>s==='#nr_card_list .nr_item'?{}:null};
+  first.boot();
+  assert.equal(h.state.run.issues.length,0);
+  assert.ok(h.state.run.logs.some(l=>/非正规/.test(l.text)),h.state.run.logs.map(l=>l.text).join(' | '));
 });
 
 test('current mode needs a course page, even with courses on the portal home',()=>{
@@ -350,6 +417,50 @@ test('language switch translates panel labels and runtime messages',()=>{
   h.values.set('kyungnam-queue-settings',{mode:'current',rate:1,lang:'en'});
   const q=h.page(course(),origin+'/ilos/cls/st/submain/submain_form.acl');q.boot();q.api.start();
   assert.match(h.state.run.message,/^Live mode/);
+});
+
+test('the help page exists in every interface language',()=>{
+  const h=createHarness(),p=h.page(course(),origin+'/ilos/cls/st/submain/submain_form.acl');
+  const tables=p.api.ui;
+  const keys=Object.keys(tables.zh).filter(k=>k.startsWith('help.')||k==='nav.help');
+  assert.ok(keys.length>=30,keys.length);
+  for(const lang of ['zh','en','ko'])for(const k of keys)assert.ok(tables[lang][k],lang+' '+k);
+  assert.equal(p.api.lang.t('nav.help'),'使用说明');assert.equal(p.api.lang.t('action.reset'),'强制重置');p.api.lang.set('en');
+  assert.equal(p.api.lang.t('help.title'),'How to use');assert.equal(p.api.lang.t('action.reset'),'Force reset');p.api.lang.set('ko');
+  assert.equal(p.api.lang.t('help.title'),'사용 안내');
+});
+
+test('force reset abandons a stalled queue, closes the worker and allows a fresh start',()=>{
+  const h=createHarness(),parent=h.page(course(),origin+'/ilos/cls/st/submain/submain_form.acl');
+  parent.api.start();
+  const tab={};h.page(course(),h.opened[0].url,tab).boot();
+  h.state.run.status='stopping';
+  parent.api.reset();
+  assert.equal(h.state.run.status,'stopped');assert.equal(h.state.run.phase,'reset');
+  assert.match(h.state.run.message,/强制重置/);
+  assert.equal(h.opened[0].handle.closed,true);
+  h.page(course(),h.opened[0].url,tab).api.advance();
+  assert.equal(h.state.run.status,'stopped');
+  parent.api.start();
+  assert.equal(h.state.run.status,'running');
+});
+
+test('force reset from the worker closes it without attempting a save',()=>{
+  const h=createHarness();h.page(course(),origin+'/ilos/cls/st/submain/submain_form.acl').api.start();
+  const tab={};h.page(course(),h.opened[0].url,tab).boot();h.page(detail(0),lesson.url,tab).boot();
+  const worker=h.page({kind:'player',courseKey:key},origin+'/ilos/cls/st/online/online_learning_form.acl',tab);worker.boot();
+  worker.api.reset();
+  assert.equal(h.state.run.status,'stopped');assert.equal(h.state.run.phase,'reset');
+  assert.equal(h.commands.some(x=>x[0]==='save'),false);
+  assert.equal(h.closeCount,1);
+});
+
+test('a worker closes itself when the run was reset from another page',()=>{
+  const h=createHarness();h.page(course(),origin+'/ilos/cls/st/submain/submain_form.acl').api.start();
+  const tab={};h.page(course(),h.opened[0].url,tab).boot();
+  h.state.run.status='stopped';
+  h.page(course(),h.opened[0].url,tab).boot();
+  assert.equal(h.closeCount,1);
 });
 
 test('autoplay denial is fatal and does not enter a fake attendance wait',()=>{

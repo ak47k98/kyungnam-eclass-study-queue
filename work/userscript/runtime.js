@@ -36,6 +36,8 @@ function kyNextCourse(state){
   r.courseKey=r.courseKeys[r.courseIndex];kyNavigate(state,KY_HOME,'home-next');
 }
 function kyIssue(state,text){const r=state.run;r.issues.push({courseKey:r.courseKey,lessonId:r.lessonId,message:text});r.ignored.push(r.lessonId);kyLog(r,text);kyNavigate(state,KY_COURSE,'course');}
+function kyCourseIssue(state,text){const r=state.run;r.issues.push({courseKey:r.courseKey,lessonId:null,message:text});kyLog(r,text);kySave(state);kyNextCourse(state);}
+function kyHasNonRegularCourses(){try{return typeof document!=='undefined'&&!!document.querySelector('#nr_card_list .nr_item');}catch(e){return false;}}
 function kySeconds(text){const p=String(text||'').match(/\d+(?::\d+){1,2}/)?.[0];return p?p.split(':').map(Number).reduce((s,n)=>s*60+n,0):null;}
 function kyClock(n){return Number.isFinite(n)?Math.floor(n/60)+':'+String(Math.floor(n%60)).padStart(2,'0'):'--:--';}
 function kyAttendanceText(unit){
@@ -206,6 +208,9 @@ function kyMedia(m){
 function kyAdvance(){
   if(kyBusy)return;const state=kyApplyStop(kyLoad()),r=state.run;
   if(r&&['running','stopping'].includes(r.status)&&!kyOwn(r)&&Date.now()-(r.lastAlive||0)>300000){r.status='error';kyLog(r,'检测到旧队列长时间无响应，已标记停止；如工作窗口仍在播放请手动关闭，然后可以重新开始。');kySave(state);return;}
+  // 强制重置等外部操作可能发生在没有窗口句柄的页面上；工作窗口自己发现
+  // 队列已终止时主动关闭，不再继续播放。
+  if(kyOwn(r)&&['stopped','error','complete','partial'].includes(r.status)){kyCloseWorker();return;}
   if(!kyOwn(r)||!['running','stopping'].includes(r.status))return;
   kyBusy=true;
   try{
@@ -278,13 +283,21 @@ function kyAdvance(){
       throw new Error('视频课时身份不一致。');
     }
     if(page.kind==='home'){
-      if(!['home-initial','home-next'].includes(r.phase))return;
       if(r.phase==='home-initial'){
-        const allowed=page.courses.filter(c=>c.allowed);if(!allowed.length)throw new Error('没有发现范围内的课程。');
-        r.courseKeys=allowed.map(c=>c.key);r.courseIndex=0;r.courseKey=r.courseKeys[0];
+        const allowed=page.courses.filter(c=>c.allowed);if(!allowed.length)throw new Error('门户首页没有发现课程入口。');
+        r.courseKeys=[...new Set(allowed.map(c=>c.key))];r.courseIndex=0;r.courseKey=r.courseKeys[0];
         for(const c of page.courses)state.catalog[c.key]={...state.catalog[c.key],...c};
-      }
-      assertCourseScope(r.courseKey,r);r.phase='course';r.changedAt=now;kySave(state);clickCourseCard(r.courseKey);return;
+        // 非正规科目在门户的另一份列表里，全局模式不处理；留下日志说明，避免“全局完成”的假象。
+        if(kyHasNonRegularCourses())kyLog(r,'门户另列非正规科目，全局模式仅处理正规科目列表。');
+      }else if(r.phase==='course'){
+        // 已点击过一次课程卡但页面没跳转：先给导航宽限，再按课程级跳过，别让整队卡死。
+        if(now-(r.courseClickAt||0)>20000)kyCourseIssue(state,'点击课程入口后未跳转，已跳过本课程。');
+        else{r.lastAlive=now;kySave(state);}
+        return;
+      }else if(r.phase!=='home-next')return;
+      assertCourseScope(r.courseKey,r);r.phase='course';r.changedAt=now;r.courseClickAt=now;r.courseDetailAt=0;kySave(state);
+      try{clickCourseCard(r.courseKey);}catch(e){kyCourseIssue(state,'进入课程失败：首页没有找到课程入口。');}
+      return;
     }
     assertCourseScope(page.courseKey,r);if(page.courseKey!==r.courseKey)throw new Error('课程身份发生变化，未操作其他课程。');
     if(r.phase==='blocked-save'&&page.kind!=='player'){
@@ -307,6 +320,13 @@ function kyAdvance(){
       const l=chooseLesson(page,r);
       if(!l){for(const x of page.lessons.filter(x=>x.videoCompletion!=='complete'&&!r.ignored.includes(x.id))){r.issues.push({courseKey:r.courseKey,lessonId:x.id,message:'未开放或状态未知'});r.ignored.push(x.id);}kySave(state);kyNextCourse(state);return;}
       r.lessonId=l.id;r.lessonExpired=!!l.expired;r.repeats={};r.noProgress=0;kyLog(r,'准备课时：'+l.title+(l.expired?'（已过期，不保证补成）':''));kyNavigate(state,l.url,'detail');return;
+    }
+    if(page.kind==='course-detail'){
+      // 课程页没有视频课时列表（或仍在慢渲染）：宽限 10 秒后按课程级跳过。
+      if(!['course','confirm-lesson'].includes(r.phase))return;
+      if(!r.courseDetailAt)r.courseDetailAt=now;
+      if(now-r.courseDetailAt<10000){r.lastAlive=now;kySave(state);return;}
+      kyCourseIssue(state,'课程课时列表无法读取（可能没有视频课时），已跳过本课程。');return;
     }
     if(page.kind==='detail'){
       if(!['detail','verify'].includes(r.phase))return;
@@ -409,6 +429,19 @@ function kyStop(){
   r.status='stopping';r.stopAt=Date.now();kyLog(r,'正在停止并尝试平台保存；未确认的进度不会标为完成。');kySave(state);
   if(kyOwn(r))kyAdvance();
   setTimeout(()=>{const s=kyLoad();if(s.run?.token===r.token&&s.run.status==='stopping'){s.run.status='stopped';kyLog(s.run,'停止等待已超时，保存结果未确认。');kySave(s);kyChild?.close();}},60000);
+}
+// 网络卡住时“停止并保存”可能一直等不到平台响应；强制重置只放弃本地队列，
+// 不写任何进度，由用户关闭可能仍在播放的工作窗口。
+function kyForceReset(){
+  const state=kyLoad(),r=state.run;
+  if(!r||!['running','stopping','error'].includes(r.status))return;
+  r.status='stopped';r.phase='reset';r.lastAlive=Date.now();
+  r.needsSaveRefresh=false;r.attendanceExitStarted=false;r.verifyErrorAt=0;
+  kyLog(r,'已强制重置：不再尝试保存，平台已记录的进度不受影响；若工作窗口仍在，请手动关闭。');
+  kySave(state);
+  globalThis.__kyQueueController?.stop();
+  if(kyOwn(r))window.close();
+  else{try{kyChild?.close();}catch(e){}kyChild=null;}
 }
 function kyParentWatchdog(){
   const s=kyLoad(),r=s.run;if(!r||kyOwn(r)||!kyChild||kyChild.closed)return;

@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         庆南 e-Class 学习队列
 // @namespace    local.kyungnam.studyqueue
-// @version      0.3.15
+// @version      0.3.18
 // @description  仅播放未完成视频；当前/全局课程切换；界面支持中文/English/한국어；异常时尽量保存并继续，倍速不保证缩短平台认可时长。
 // @match        https://cyber.kyungnam.ac.kr/ilos/*
 // @run-at       document-end
@@ -334,11 +334,11 @@ function installPlaybackController(config) {
 }
 
 
-const KY_VERSION="0.3.15";
+const KY_VERSION="0.3.18";
 
-const KY_HTML="\n  <aside class=\"sidebar\"><a class=\"brand\" href=\"dashboard.html\"><span class=\"brand-icon\">e</span><span data-ky=\"brand\">学习队列</span></a><span class=\"university\">KYUNGNAM UNIVERSITY</span><nav><span class=\"nav-active\">▤ &nbsp; <span data-ky=\"nav\">课程与队列</span></span></nav><div class=\"sidebar-footer\"><span class=\"dot\"></span><span id=\"sidebar-footer-text\" data-ky=\"sidebar.normal\">正式模式 · 按所选范围运行</span></div></aside>\n  <main>\n    <header><div><p class=\"eyebrow\">E-CLASS / LEARNING QUEUE</p><h1 data-ky=\"hero.title\">把未完成的课时，排清楚。</h1><p class=\"subtitle\" data-ky=\"hero.subtitle\">依据平台的视频完成勾筛选，已完成的课时自动跳过。</p></div><span class=\"chip\" id=\"source\">待连接</span></header>\n    <div class=\"notice\" role=\"status\" id=\"message\">自动跳过过期课时，默认静音连续播放其余未完成视频。完整播放与保存仍待核实，倍速不能保证缩短平台认可时间。</div>\n    <section class=\"connection\"><span data-ky=\"connection.note\">在原课程页面读取；运行时新建一个油猴工作窗口。</span><div class=\"lang-switch\" role=\"group\" aria-label=\"语言\"><button type=\"button\" id=\"lang-zh\">中文</button><button type=\"button\" id=\"lang-en\">English</button><button type=\"button\" id=\"lang-ko\">한국어</button></div></section>\n    <section class=\"controls\" aria-label=\"运行设置\">\n      <div><span class=\"label\" data-ky=\"scope.label\">运行范围</span><div class=\"segments\" role=\"group\" aria-label=\"运行范围\"><button class=\"selected\" id=\"current\" aria-pressed=\"true\" data-ky=\"scope.current\">仅当前课程</button><button id=\"global\" aria-pressed=\"false\" data-ky=\"scope.global\">全局课程</button></div><p id=\"scope-note\">正式范围：当前课程。</p></div>\n      <div class=\"rate\"><div class=\"label\"><label for=\"rate\" data-ky=\"rate.label\">期望播放速度</label><output id=\"rate-label\" for=\"rate\" aria-label=\"已选择的期望倍速\">1×</output></div><input type=\"range\" id=\"rate\" min=\"1\" max=\"16\" step=\"1\" value=\"1\"><span class=\"rate-ticks\"><span>1×</span><span>8×</span><span>16×</span></span></div>\n      <div class=\"actions\"><button id=\"scan\" class=\"secondary\" data-ky=\"action.scan\">读取所选范围</button><button id=\"start\" disabled class=\"primary\" data-ky=\"action.start\">开始队列</button><button id=\"stop\" disabled class=\"secondary\" data-ky=\"action.stop\">停止并保存</button></div>\n    </section>\n    <section class=\"stats\" aria-label=\"课程概况\"><div><span data-ky=\"stats.total\">视频课时</span><strong id=\"total\">—</strong></div><div><span data-ky=\"stats.completed\">已完成</span><strong id=\"completed\">—</strong></div><div><span data-ky=\"stats.pending\">待完成</span><strong id=\"pending\">—</strong></div><div><span data-ky=\"stats.actual\">实际播放速度</span><strong id=\"actual-rate\" class=\"unverified\">尚未播放</strong></div></section>\n    <section id=\"catalog\" class=\"catalog\" aria-label=\"课程完成概况\"></section>\n    <section class=\"course-panel\"><div class=\"course-heading\"><div><span id=\"course-badge\" class=\"chip subtle\">—</span><h2 id=\"course-title\">等待读取课程</h2><p data-ky=\"course.standard\">完成标准：视频列表的完成勾</p></div><span id=\"queue-count\" class=\"queue-count\"></span></div><div id=\"lessons\" aria-live=\"polite\"></div><div id=\"empty\" hidden data-ky=\"course.empty\">该课程没有可播放的未完成课时。请核对未开放或未知状态。</div></section>\n    <section class=\"run-panel\"><h2 data-ky=\"run.title\">运行记录</h2><p id=\"run-status\">未运行</p><ol id=\"run-log\"></ol></section>\n    <footer data-ky=\"footer\">1–16× 为期望媒体速度，尚未实测高倍速。平台要求足额学习时长，必要时会真实重复播放；每次保存后核对平台进度。媒体未加载、登录验证或保存异常时停止。请勿在队列运行期间切换其他 LMS 课程。</footer>\n  </main>";
+const KY_HTML="\n  <aside class=\"sidebar\"><a class=\"brand\" href=\"dashboard.html\"><span class=\"brand-icon\">e</span><span data-ky=\"brand\">学习队列</span></a><span class=\"university\">KYUNGNAM UNIVERSITY</span><nav><button type=\"button\" class=\"nav-active\" id=\"nav-queue\" aria-pressed=\"true\"><span class=\"nav-icon\">▤</span><span data-ky=\"nav\">课程与队列</span></button><button type=\"button\" id=\"nav-help\" aria-pressed=\"false\"><span class=\"nav-icon\">?</span><span data-ky=\"nav.help\">使用说明</span></button></nav><div class=\"sidebar-footer\"><span class=\"dot\"></span><span id=\"sidebar-footer-text\" data-ky=\"sidebar.normal\">正式模式 · 按所选范围运行</span></div></aside>\n  <main>\n    <div id=\"view-queue\">\n    <header><div><p class=\"eyebrow\">E-CLASS / LEARNING QUEUE</p><h1 data-ky=\"hero.title\">把未完成的课时，排清楚。</h1><p class=\"subtitle\" data-ky=\"hero.subtitle\">依据平台的视频完成勾筛选，已完成的课时自动跳过。</p></div><span class=\"chip\" id=\"source\">待连接</span></header>\n    <div class=\"notice\" role=\"status\" id=\"message\">自动跳过过期课时，默认静音连续播放其余未完成视频。完整播放与保存仍待核实，倍速不能保证缩短平台认可时间。</div>\n    <section class=\"connection\"><span data-ky=\"connection.note\">在原课程页面读取；运行时新建一个油猴工作窗口。</span><div class=\"lang-switch\" role=\"group\" aria-label=\"语言\"><button type=\"button\" id=\"lang-zh\">中文</button><button type=\"button\" id=\"lang-en\">English</button><button type=\"button\" id=\"lang-ko\">한국어</button></div></section>\n    <section class=\"controls\" aria-label=\"运行设置\">\n      <div><span class=\"label\" data-ky=\"scope.label\">运行范围</span><div class=\"segments\" role=\"group\" aria-label=\"运行范围\"><button class=\"selected\" id=\"current\" aria-pressed=\"true\" data-ky=\"scope.current\">仅当前课程</button><button id=\"global\" aria-pressed=\"false\" data-ky=\"scope.global\">全局课程</button></div><p id=\"scope-note\">正式范围：当前课程。</p></div>\n      <div class=\"rate\"><div class=\"label\"><label for=\"rate\" data-ky=\"rate.label\">期望播放速度</label><output id=\"rate-label\" for=\"rate\" aria-label=\"已选择的期望倍速\">1×</output></div><input type=\"range\" id=\"rate\" min=\"1\" max=\"16\" step=\"1\" value=\"1\"><span class=\"rate-ticks\"><span>1×</span><span>8×</span><span>16×</span></span></div>\n      <div class=\"actions\"><button id=\"scan\" class=\"secondary\" data-ky=\"action.scan\">读取所选范围</button><button id=\"start\" disabled class=\"primary\" data-ky=\"action.start\">开始队列</button><button id=\"stop\" disabled class=\"secondary\" data-ky=\"action.stop\">停止并保存</button><button id=\"reset\" disabled class=\"secondary\" data-ky=\"action.reset\">强制重置</button></div>\n    </section>\n    <section class=\"stats\" aria-label=\"课程概况\"><div><span data-ky=\"stats.total\">视频课时</span><strong id=\"total\">—</strong></div><div><span data-ky=\"stats.completed\">已完成</span><strong id=\"completed\">—</strong></div><div><span data-ky=\"stats.pending\">待完成</span><strong id=\"pending\">—</strong></div><div><span data-ky=\"stats.actual\">实际播放速度</span><strong id=\"actual-rate\" class=\"unverified\">尚未播放</strong></div></section>\n    <section id=\"catalog\" class=\"catalog\" aria-label=\"课程完成概况\"></section>\n    <section class=\"course-panel\"><div class=\"course-heading\"><div><span id=\"course-badge\" class=\"chip subtle\">—</span><h2 id=\"course-title\">等待读取课程</h2><p data-ky=\"course.standard\">完成标准：视频列表的完成勾</p></div><span id=\"queue-count\" class=\"queue-count\"></span></div><div id=\"lessons\" aria-live=\"polite\"></div><div id=\"empty\" hidden data-ky=\"course.empty\">该课程没有可播放的未完成课时。请核对未开放或未知状态。</div></section>\n    <section class=\"run-panel\"><h2 data-ky=\"run.title\">运行记录</h2><p id=\"run-status\">未运行</p><ol id=\"run-log\"></ol></section>\n    <footer data-ky=\"footer\">1–16× 为期望媒体速度，尚未实测高倍速。平台要求足额学习时长，必要时会真实重复播放；每次保存后核对平台进度。媒体未加载、登录验证或保存异常时停止。请勿在队列运行期间切换其他 LMS 课程。</footer>\n    </div>\n    <div id=\"view-help\" hidden>\n      <header><div><p class=\"eyebrow\" data-ky=\"help.eyebrow\">E-CLASS / 使用说明</p><h1 data-ky=\"help.title\">使用说明</h1><p class=\"subtitle\" data-ky=\"help.subtitle\">第一次使用也能照着做。按顺序完成下面的步骤即可。</p></div><span class=\"chip\" data-ky=\"help.level\">零基础可用</span></header>\n      <article class=\"help\">\n        <div class=\"help-tip\" data-ky=\"help.tip\">运行期间请不要关闭这个管理页面，也不要切换其他 LMS 课程。</div>\n        <section><h2 data-ky=\"help.what.title\">这个工具是做什么的？</h2><p data-ky=\"help.what.body\">它会自动播放课程里还没完成的视频，并在平台允许时保存进度。它不会替你答题，也不会伪造完成；是否完成只看平台视频列表里的勾。</p></section>\n        <section><h2 data-ky=\"help.prep.title\">开始前准备</h2><ol><li data-ky=\"help.prep.1\">一台能上网的电脑，使用 Edge 或 Chrome 浏览器。</li><li data-ky=\"help.prep.2\">在浏览器里安装 Tampermonkey（油猴）扩展。</li><li data-ky=\"help.prep.3\">安装本项目的脚本，并确认它在油猴里已启用。</li><li data-ky=\"help.prep.4\">打开庆南 e-Class，登录自己的账号。</li></ol></section>\n        <section><h2 data-ky=\"help.step1.title\">第 1 步：打开课程</h2><p data-ky=\"help.step1.body\">进入要学习的课程，停在能看到视频课时列表的页面。</p></section>\n        <section><h2 data-ky=\"help.step2.title\">第 2 步：打开学习队列</h2><p data-ky=\"help.step2.body\">页面右下角有一个“学习队列”按钮，点它打开面板。也可以在 Tampermonkey 菜单里打开。</p></section>\n        <section><h2 data-ky=\"help.step3.title\">第 3 步：选择范围</h2><p data-ky=\"help.step3.body\">“仅当前课程”只处理当前这门课；“全局课程”会从门户首页逐门处理所有正规科目。第一次建议先用当前课程。</p></section>\n        <section><h2 data-ky=\"help.step4.title\">第 4 步：读取课程</h2><p data-ky=\"help.step4.body\">点“读取所选范围”。面板会列出未完成的视频课时，已完成的会自动跳过。</p></section>\n        <section><h2 data-ky=\"help.step5.title\">第 5 步：开始播放</h2><p data-ky=\"help.step5.body\">播放速度先保持 1×，点“开始队列”。脚本会新开一个工作窗口自动播放，原来的面板页要一直开着。</p></section>\n        <section><h2 data-ky=\"help.step6.title\">第 6 步：等待完成</h2><p data-ky=\"help.step6.body\">脚本会自动播放、保存并核对平台进度。不要关闭管理面板，不要切换到别的 LMS 课程；这段时间可以做别的事。</p></section>\n        <section><h2 data-ky=\"help.step7.title\">第 7 步：结束与停止</h2><p data-ky=\"help.step7.body\">想提前结束时，点“停止并保存”，等它完成保存和核对。队列跑完会自动停止。</p></section>\n        <section><h2 data-ky=\"help.faq.title\">常见问题</h2><dl class=\"help-faq\"><dt data-ky=\"help.faq.q1\">视频没有加载出来，还会计时吗？</dt><dd data-ky=\"help.faq.a1\">会。平台按页面在线的时长计算，保持播放页打开即可。</dd><dt data-ky=\"help.faq.q2\">可以关掉电脑去睡觉吗？</dt><dd data-ky=\"help.faq.a2\">不要关机，也不要关闭浏览器和工作窗口；可以让屏幕变暗。</dd><dt data-ky=\"help.faq.q3\">为什么显示“部分未完成”？</dt><dd data-ky=\"help.faq.a3\">可能有课时已过期、还没开放，或平台还没有更新完成勾。运行记录里会写明原因。</dd><dt data-ky=\"help.faq.q4\">能从门户首页开始吗？</dt><dd data-ky=\"help.faq.a4\">可以。把范围切到“全局课程”，从门户首页开始即可。</dd><dt data-ky=\"help.faq.q5\">会不会改我的成绩？</dt><dd data-ky=\"help.faq.a5\">不会。脚本只播放视频、点击平台自己的保存按钮，不写成绩接口。</dd><dt data-ky=\"help.faq.q6\">卡住了怎么办？</dt><dd data-ky=\"help.faq.a6\">点“停止并保存”，等提示完成后刷新页面再试。不要同时开多个队列。</dd></dl></section>\n        <section><h2 data-ky=\"help.notes.title\">请记住</h2><ul><li data-ky=\"help.notes.1\">只在自己的账号上使用。</li><li data-ky=\"help.notes.2\">倍速只改变视频播放速度，平台是否认可足额时长由平台决定。</li><li data-ky=\"help.notes.3\">运行期间不要切换其他 LMS 课程，也不要关闭管理页。</li><li data-ky=\"help.notes.4\">完成与否以平台视频列表的完成勾为准。</li></ul></section>\n      </article>\n    </div>\n  </main>";
 
-const KY_CSS=":host{color-scheme:light;font-family:Inter,\"Noto Sans CJK SC\",\"Microsoft YaHei\",system-ui,sans-serif;color:#172e2b;background:#f4f6f4;font-synthesis:none}*{box-sizing:border-box}body{margin:0;display:flex;min-height:100vh}button,input{font:inherit}button{cursor:pointer;border:0;border-radius:8px;font-size:13px}button:focus-visible,a:focus-visible,input:focus-visible{outline:3px solid #d8a648;outline-offset:3px}button:disabled{cursor:not-allowed;opacity:.48}.sidebar{position:fixed;width:212px;inset:0 auto 0 0;background:#123b34;color:#edf4ef;padding:36px 24px;display:flex;flex-direction:column}.brand{display:flex;align-items:center;gap:12px;color:inherit;text-decoration:none;font-size:20px;font-weight:700}.brand-icon{background:#d4e6ba;color:#173e32;border-radius:10px;width:35px;height:35px;display:grid;place-items:center;font:italic 700 28px Georgia}.university{font-size:9px;letter-spacing:1.8px;margin-top:20px;color:#9eb9ae}.sidebar nav{margin-top:55px}.nav-active{display:block;background:#254c43;border-radius:8px;padding:14px;font-size:13px}.sidebar-footer{margin-top:auto;font-size:11px;color:#b6cabf;white-space:nowrap}.dot{display:inline-block;background:#c9dda9;width:6px;height:6px;border-radius:50%;margin-right:5px}main{margin-left:212px;padding:44px 42px;width:calc(100% - 212px);max-width:1510px}header{display:flex;justify-content:space-between;align-items:flex-start;margin-bottom:26px}.eyebrow{font-size:10px;letter-spacing:2.2px;font-weight:700;color:#698178;margin:0 0 12px}h1{font-size:29px;line-height:1.4;margin:0;font-weight:650;letter-spacing:-.7px}.subtitle{font-size:13px;color:#71817a;margin:12px 0 0}.chip{font-size:11px;border:1px solid #cedbd1;border-radius:20px;padding:7px 12px;display:inline-block;white-space:nowrap;color:#446958}.notice{padding:13px 17px;border:1px solid #e3d7b4;background:#fbf6e8;color:#76613b;border-radius:9px;font-size:12px;line-height:1.65;margin-bottom:22px}.controls{display:grid;grid-template-columns:1.2fr 1fr auto;align-items:center;gap:30px;background:white;padding:23px;border:1px solid #e0e6df;border-radius:12px}.label{display:block;font-size:12px;font-weight:600;margin-bottom:11px}.segments{display:flex;border-radius:8px;padding:3px;background:#eef2ed;max-width:235px}.segments button{padding:10px 16px;flex:1;white-space:nowrap;background:transparent;color:#6b7d73}.segments button.selected{background:white;color:#173f32;box-shadow:0 1px 4px #183d3212;font-weight:650}.controls p{margin:9px 0 0;font-size:10px;color:#7b897e}.rate{display:block}.rate .label{display:flex;justify-content:space-between}.rate output{font-size:18px;color:#2a6049}.rate input{width:100%;accent-color:#35694e}.rate-ticks{display:flex;justify-content:space-between;font-size:10px;color:#87948b}.actions{display:flex;flex-direction:column;gap:9px;min-width:150px}.primary{padding:12px 20px;background:#1f5640;color:white}.secondary{padding:11px 20px;border:1px solid #d5dfd3;background:white;color:#335b44}.stats{display:grid;grid-template-columns:repeat(4,1fr);gap:17px;margin:22px 0}.stats>div{padding:20px 24px;background:#fff;border-radius:10px;border:1px solid #e1e7df}.stats span{display:block;color:#7c8b80;font-size:11px}.stats strong{display:block;font-size:31px;font-weight:550;margin-top:10px;font-variant-numeric:tabular-nums}.stats .unverified{font-size:17px;color:#98753c;margin-top:20px}.course-panel{border-radius:12px;border:1px solid #e0e6df;background:#fff;overflow:hidden}.course-heading{padding:23px;display:flex;align-items:center;justify-content:space-between;border-bottom:1px solid #e8ece6;gap:20px}.subtle{border:0;background:#f0f4ed;font-size:10px;padding:5px 9px}.course-heading h2{font-size:15px;line-height:1.7;margin:10px 0 5px;font-weight:600;max-width:700px}.course-heading p{font-size:11px;color:#7a897e;margin:0}.queue-count{white-space:nowrap;font-size:12px;color:#467053}.lesson{display:grid;grid-template-columns:40px minmax(200px,1fr) 110px 155px;gap:16px;align-items:center;padding:17px 24px;border-bottom:1px solid #eef1eb}.lesson:last-child{border:0}.ordinal{font-size:12px;color:#92a08e;font-variant-numeric:tabular-nums}.lesson h3{margin:0 0 6px;font-size:13px;font-weight:500;overflow-wrap:anywhere}.lesson small{font-size:10px;color:#829080}.duration{font-size:12px;color:#5f7564;font-variant-numeric:tabular-nums}.deadline{font-size:11px;color:#71816f}.expired{color:#a87644}.badge{font-size:9px;border-radius:4px;background:#f5eee0;color:#8d6938;padding:3px 6px;margin-left:8px;white-space:nowrap}footer{font-size:10px;color:#8a978b;padding:20px 0;line-height:1.8}#empty{padding:30px;color:#5c7764;font-size:14px}@media(max-width:1100px){.sidebar{width:170px;padding:30px 18px}main{margin-left:170px;width:calc(100% - 170px);padding:30px 25px}.controls{grid-template-columns:1fr 1fr;gap:20px}.actions{grid-column:1/-1;flex-direction:row;justify-content:flex-end}.lesson{grid-template-columns:24px minmax(180px,1fr) 80px 130px;gap:10px}.stats>div{padding:16px}.sidebar-footer{font-size:9px}}@media(max-width:720px){.sidebar{display:none}main{margin:0;width:100%;padding:24px 16px}h1{font-size:23px}header{gap:15px}.controls{grid-template-columns:1fr}.actions{grid-column:auto;justify-content:stretch}.actions button{flex:1}.stats{grid-template-columns:1fr 1fr;gap:10px}.lesson{grid-template-columns:22px 1fr 68px}.deadline{grid-column:2/-1}.course-heading{padding:18px}.course-heading h2{font-size:13px}.lesson{padding:15px 18px}}\n\n.connection {display:flex;align-items:center;gap:14px;margin:0 0 22px;font-size:12px;flex-wrap:wrap;color:#69806e}\n.connection select {border:1px solid #d7e1d5;border-radius:7px;padding:9px;max-width:440px;background:#fff;color:#335b44;font:inherit}\n.test-lock {display:flex;align-items:center;gap:7px;margin-left:auto;font-size:11px}\n.test-lock input {accent-color:#35694e}\n.catalog {display:flex;gap:12px;flex-wrap:wrap;margin-bottom:18px}\n.catalog-item {display:flex;flex-direction:column;align-items:flex-start;gap:8px;border:1px solid #dce5d7;background:white;padding:14px;max-width:360px;text-align:left;color:#355b41}\n.catalog-item small {color:#84917d;font-size:10px}\n.catalog-item:disabled {opacity:.7;cursor:default}\n.run-panel {border:1px solid #e0e6df;border-radius:10px;background:#fff;margin-top:22px;padding:20px 24px}\n.run-panel h2 {font-size:14px;margin:0 0 12px;font-weight:600}\n#run-status {font-size:12px;color:#56764e;line-height:1.8}\n#run-log {font-size:11px;color:#7e8f75;padding-left:20px;line-height:2}\n@media(max-width:720px){.connection select{width:100%;max-width:100%}.test-lock{margin-left:0}.actions{flex-wrap:wrap}}\n\n.ky-panel[hidden]{display:none}.ky-panel{position:fixed;inset:0;z-index:2147483647;overflow:auto;background:#f4f6f4;color:#172e2b}.ky-layout{display:flex;min-height:100vh}.ky-close{position:fixed;right:18px;top:8px;z-index:2147483647;background:#1f5640;color:white;padding:7px 12px}.ky-float{position:fixed;right:22px;bottom:24px;z-index:2147483646;background:#1f5640;color:white;border:1px solid #82a27e;box-shadow:0 4px 18px #0002;padding:13px 19px;border-radius:24px;font-size:13px;cursor:pointer}.sidebar a{pointer-events:none}.lang-switch{display:flex;gap:6px;margin-left:8px}.lang-switch button{border:1px solid #d7e1d5;background:#fff;color:#335b44;border-radius:7px;padding:7px 10px;font:inherit;font-size:11px;cursor:pointer}.lang-switch button.selected{background:#1f5640;border-color:#1f5640;color:#fff}";
+const KY_CSS=":host{color-scheme:light;font-family:Inter,\"Noto Sans CJK SC\",\"Microsoft YaHei\",system-ui,sans-serif;color:#172e2b;background:#f4f6f4;font-synthesis:none}*{box-sizing:border-box}body{margin:0;display:flex;min-height:100vh}button,input{font:inherit}button{cursor:pointer;border:0;border-radius:8px;font-size:13px}button:focus-visible,a:focus-visible,input:focus-visible{outline:3px solid #d8a648;outline-offset:3px}button:disabled{cursor:not-allowed;opacity:.48}.sidebar{position:fixed;width:212px;inset:0 auto 0 0;background:#123b34;color:#edf4ef;padding:36px 24px;display:flex;flex-direction:column}.brand{display:flex;align-items:center;gap:12px;color:inherit;text-decoration:none;font-size:20px;font-weight:700}.brand-icon{background:#d4e6ba;color:#173e32;border-radius:10px;width:35px;height:35px;display:grid;place-items:center;font:italic 700 28px Georgia}.university{font-size:9px;letter-spacing:1.8px;margin-top:20px;color:#9eb9ae}.sidebar nav{margin-top:55px}.nav-active{display:block;background:#254c43;border-radius:8px;padding:14px;font-size:13px}.sidebar-footer{margin-top:auto;font-size:11px;color:#b6cabf;white-space:nowrap}.dot{display:inline-block;background:#c9dda9;width:6px;height:6px;border-radius:50%;margin-right:5px}main{margin-left:212px;padding:44px 42px;width:calc(100% - 212px);max-width:1510px}header{display:flex;justify-content:space-between;align-items:flex-start;margin-bottom:26px}.eyebrow{font-size:10px;letter-spacing:2.2px;font-weight:700;color:#698178;margin:0 0 12px}h1{font-size:29px;line-height:1.4;margin:0;font-weight:650;letter-spacing:-.7px}.subtitle{font-size:13px;color:#71817a;margin:12px 0 0}.chip{font-size:11px;border:1px solid #cedbd1;border-radius:20px;padding:7px 12px;display:inline-block;white-space:nowrap;color:#446958}.notice{padding:13px 17px;border:1px solid #e3d7b4;background:#fbf6e8;color:#76613b;border-radius:9px;font-size:12px;line-height:1.65;margin-bottom:22px}.controls{display:grid;grid-template-columns:1.2fr 1fr auto;align-items:center;gap:30px;background:white;padding:23px;border:1px solid #e0e6df;border-radius:12px}.label{display:block;font-size:12px;font-weight:600;margin-bottom:11px}.segments{display:flex;border-radius:8px;padding:3px;background:#eef2ed;max-width:235px}.segments button{padding:10px 16px;flex:1;white-space:nowrap;background:transparent;color:#6b7d73}.segments button.selected{background:white;color:#173f32;box-shadow:0 1px 4px #183d3212;font-weight:650}.controls p{margin:9px 0 0;font-size:10px;color:#7b897e}.rate{display:block}.rate .label{display:flex;justify-content:space-between}.rate output{font-size:18px;color:#2a6049}.rate input{width:100%;accent-color:#35694e}.rate-ticks{display:flex;justify-content:space-between;font-size:10px;color:#87948b}.actions{display:flex;flex-direction:column;gap:9px;min-width:150px}.primary{padding:12px 20px;background:#1f5640;color:white}.secondary{padding:11px 20px;border:1px solid #d5dfd3;background:white;color:#335b44}.stats{display:grid;grid-template-columns:repeat(4,1fr);gap:17px;margin:22px 0}.stats>div{padding:20px 24px;background:#fff;border-radius:10px;border:1px solid #e1e7df}.stats span{display:block;color:#7c8b80;font-size:11px}.stats strong{display:block;font-size:31px;font-weight:550;margin-top:10px;font-variant-numeric:tabular-nums}.stats .unverified{font-size:17px;color:#98753c;margin-top:20px}.course-panel{border-radius:12px;border:1px solid #e0e6df;background:#fff;overflow:hidden}.course-heading{padding:23px;display:flex;align-items:center;justify-content:space-between;border-bottom:1px solid #e8ece6;gap:20px}.subtle{border:0;background:#f0f4ed;font-size:10px;padding:5px 9px}.course-heading h2{font-size:15px;line-height:1.7;margin:10px 0 5px;font-weight:600;max-width:700px}.course-heading p{font-size:11px;color:#7a897e;margin:0}.queue-count{white-space:nowrap;font-size:12px;color:#467053}.lesson{display:grid;grid-template-columns:40px minmax(200px,1fr) 110px 155px;gap:16px;align-items:center;padding:17px 24px;border-bottom:1px solid #eef1eb}.lesson:last-child{border:0}.ordinal{font-size:12px;color:#92a08e;font-variant-numeric:tabular-nums}.lesson h3{margin:0 0 6px;font-size:13px;font-weight:500;overflow-wrap:anywhere}.lesson small{font-size:10px;color:#829080}.duration{font-size:12px;color:#5f7564;font-variant-numeric:tabular-nums}.deadline{font-size:11px;color:#71816f}.expired{color:#a87644}.badge{font-size:9px;border-radius:4px;background:#f5eee0;color:#8d6938;padding:3px 6px;margin-left:8px;white-space:nowrap}footer{font-size:10px;color:#8a978b;padding:20px 0;line-height:1.8}#empty{padding:30px;color:#5c7764;font-size:14px}@media(max-width:1100px){.sidebar{width:170px;padding:30px 18px}main{margin-left:170px;width:calc(100% - 170px);padding:30px 25px}.controls{grid-template-columns:1fr 1fr;gap:20px}.actions{grid-column:1/-1;flex-direction:row;justify-content:flex-end}.lesson{grid-template-columns:24px minmax(180px,1fr) 80px 130px;gap:10px}.stats>div{padding:16px}.sidebar-footer{font-size:9px}}@media(max-width:720px){.sidebar{display:none}main{margin:0;width:100%;padding:24px 16px}h1{font-size:23px}header{gap:15px}.controls{grid-template-columns:1fr}.actions{grid-column:auto;justify-content:stretch}.actions button{flex:1}.stats{grid-template-columns:1fr 1fr;gap:10px}.lesson{grid-template-columns:22px 1fr 68px}.deadline{grid-column:2/-1}.course-heading{padding:18px}.course-heading h2{font-size:13px}.lesson{padding:15px 18px}}\n\n.connection {display:flex;align-items:center;gap:14px;margin:0 0 22px;font-size:12px;flex-wrap:wrap;color:#69806e}\n.connection select {border:1px solid #d7e1d5;border-radius:7px;padding:9px;max-width:440px;background:#fff;color:#335b44;font:inherit}\n.test-lock {display:flex;align-items:center;gap:7px;margin-left:auto;font-size:11px}\n.test-lock input {accent-color:#35694e}\n.catalog {display:flex;gap:12px;flex-wrap:wrap;margin-bottom:18px}\n.catalog-item {display:flex;flex-direction:column;align-items:flex-start;gap:8px;border:1px solid #dce5d7;background:white;padding:14px;max-width:360px;text-align:left;color:#355b41}\n.catalog-item small {color:#84917d;font-size:10px}\n.catalog-item:disabled {opacity:.7;cursor:default}\n.run-panel {border:1px solid #e0e6df;border-radius:10px;background:#fff;margin-top:22px;padding:20px 24px}\n.run-panel h2 {font-size:14px;margin:0 0 12px;font-weight:600}\n#run-status {font-size:12px;color:#56764e;line-height:1.8}\n#run-log {font-size:11px;color:#7e8f75;padding-left:20px;line-height:2}\n@media(max-width:720px){.connection select{width:100%;max-width:100%}.test-lock{margin-left:0}.actions{flex-wrap:wrap}}\n.sidebar nav button{display:flex;align-items:center;gap:9px;width:100%;background:transparent;color:inherit;padding:14px;border-radius:8px;font-size:13px;text-align:left;margin-bottom:6px}\n.sidebar nav button:hover{background:#1b463c}\n.sidebar nav button.nav-active{background:#254c43}\n.nav-icon{width:14px;color:#c9dda9}\n.help{display:grid;gap:14px;max-width:920px}\n.help section{background:#fff;border:1px solid #e0e6df;border-radius:12px;padding:22px 24px}\n.help h2{font-size:15px;margin:0 0 12px;font-weight:650}\n.help p,.help li,.help dd{font-size:13px;line-height:1.9;color:#4e6557}\n.help p{margin:0}\n.help ol,.help ul{margin:0;padding-left:22px}\n.help li{margin:5px 0}\n.help-tip{border-left:3px solid #d8a648;background:#fbf6e8;padding:12px 15px;border-radius:6px;font-size:12px;line-height:1.8;color:#76613b}\n.help-faq{display:grid;gap:12px;margin:0}\n.help-faq dt{font-size:13px;font-weight:650;color:#2d5943}\n.help-faq dd{margin:3px 0 0}\n\n.ky-panel[hidden]{display:none}.ky-panel{position:fixed;inset:0;z-index:2147483647;overflow:auto;background:#f4f6f4;color:#172e2b}.ky-layout{display:flex;min-height:100vh}.ky-close{position:fixed;right:18px;top:8px;z-index:2147483647;background:#1f5640;color:white;padding:7px 12px}.ky-float{position:fixed;right:22px;bottom:24px;z-index:2147483646;background:#1f5640;color:white;border:1px solid #82a27e;box-shadow:0 4px 18px #0002;padding:13px 19px;border-radius:24px;font-size:13px;cursor:pointer}.sidebar a{pointer-events:none}.lang-switch{display:flex;gap:6px;margin-left:8px}.lang-switch button{border:1px solid #d7e1d5;background:#fff;color:#335b44;border-radius:7px;padding:7px 10px;font:inherit;font-size:11px;cursor:pointer}.lang-switch button.selected{background:#1f5640;border-color:#1f5640;color:#fff}";
 
 // 界面三语：中文 / English / 한국어。默认中文，保持既有行为。
 const KY_LANGS=['zh','en','ko'];
@@ -348,7 +348,7 @@ function kyLangTag(){return kyLang==='zh'?'zh-CN':kyLang==='ko'?'ko-KR':'en-GB';
 
 const KY_UI={
   zh:{
-    brand:'学习队列',nav:'课程与队列',
+    brand:'学习队列',nav:'课程与队列','nav.help':'使用说明',
     'sidebar.normal':'正式模式 · 按所选范围运行',
     'hero.title':'把未完成的课时，排清楚。',
     'hero.subtitle':'依据平台的视频完成勾筛选，已完成的课时自动跳过。',
@@ -357,7 +357,7 @@ const KY_UI={
     'scope.label':'运行范围','scope.current':'仅当前课程','scope.global':'全局课程',
     'scope.note.global':'正式全局：全部已选课程。','scope.note.current':'正式范围：当前课程。',
     'rate.label':'期望播放速度','rate.aria':'已选择的期望倍速',
-    'action.scan':'读取所选范围','action.start':'开始队列','action.stop':'停止并保存',
+    'action.scan':'读取所选范围','action.start':'开始队列','action.stop':'停止并保存','action.reset':'强制重置',
     'stats.total':'视频课时','stats.completed':'已完成','stats.pending':'待完成',
     'stats.actual':'实际播放速度','stats.unknown':'尚未播放',
     'course.standard':'完成标准：视频列表的完成勾',
@@ -376,10 +376,39 @@ const KY_UI={
     'deadline.unknown':'截止未知',
     launch:'学习队列','launch.running':'学习队列 · 运行中',close:'关闭 ×',
     'att.unknown':'出勤状态未知','att.fallback':'出勤状态 {status}',
-    'menu.open':'打开 e-Class 学习队列'
+    'menu.open':'打开 e-Class 学习队列',
+    'help.eyebrow':'E-CLASS / 使用说明','help.title':'使用说明',
+    'help.subtitle':'第一次使用也能照着做。按顺序完成下面的步骤即可。','help.level':'零基础可用',
+    'help.tip':'运行期间请不要关闭这个管理页面，也不要切换其他 LMS 课程。',
+    'help.what.title':'这个工具是做什么的？',
+    'help.what.body':'它会自动播放课程里还没完成的视频，并在平台允许时保存进度。它不会替你答题，也不会伪造完成；是否完成只看平台视频列表里的勾。',
+    'help.prep.title':'开始前准备',
+    'help.prep.1':'一台能上网的电脑，使用 Edge 或 Chrome 浏览器。',
+    'help.prep.2':'在浏览器里安装 Tampermonkey（油猴）扩展。',
+    'help.prep.3':'安装本项目的脚本，并确认它在油猴里已启用。',
+    'help.prep.4':'打开庆南 e-Class，登录自己的账号。',
+    'help.step1.title':'第 1 步：打开课程','help.step1.body':'进入要学习的课程，停在能看到视频课时列表的页面。',
+    'help.step2.title':'第 2 步：打开学习队列','help.step2.body':'页面右下角有一个“学习队列”按钮，点它打开面板。也可以在 Tampermonkey 菜单里打开。',
+    'help.step3.title':'第 3 步：选择范围','help.step3.body':'“仅当前课程”只处理当前这门课；“全局课程”会从门户首页逐门处理所有正规科目。第一次建议先用当前课程。',
+    'help.step4.title':'第 4 步：读取课程','help.step4.body':'点“读取所选范围”。面板会列出未完成的视频课时，已完成的会自动跳过。',
+    'help.step5.title':'第 5 步：开始播放','help.step5.body':'播放速度先保持 1×，点“开始队列”。脚本会新开一个工作窗口自动播放，原来的面板页要一直开着。',
+    'help.step6.title':'第 6 步：等待完成','help.step6.body':'脚本会自动播放、保存并核对平台进度。不要关闭管理面板，不要切换到别的 LMS 课程；这段时间可以做别的事。',
+    'help.step7.title':'第 7 步：结束与停止','help.step7.body':'想提前结束时，点“停止并保存”，等它完成保存和核对。队列跑完会自动停止。',
+    'help.faq.title':'常见问题',
+    'help.faq.q1':'视频没有加载出来，还会计时吗？','help.faq.a1':'会。平台按页面在线的时长计算，保持播放页打开即可。',
+    'help.faq.q2':'可以关掉电脑去睡觉吗？','help.faq.a2':'不要关机，也不要关闭浏览器和工作窗口；可以让屏幕变暗。',
+    'help.faq.q3':'为什么显示“部分未完成”？','help.faq.a3':'可能有课时已过期、还没开放，或平台还没有更新完成勾。运行记录里会写明原因。',
+    'help.faq.q4':'能从门户首页开始吗？','help.faq.a4':'可以。把范围切到“全局课程”，从门户首页开始即可。',
+    'help.faq.q5':'会不会改我的成绩？','help.faq.a5':'不会。脚本只播放视频、点击平台自己的保存按钮，不写成绩接口。',
+    'help.faq.q6':'卡住了怎么办？','help.faq.a6':'先点“停止并保存”；如果长时间没有反应，点“强制重置”放弃本次队列，刷新页面后再重试。不要同时开多个队列。',
+    'help.notes.title':'请记住',
+    'help.notes.1':'只在自己的账号上使用。',
+    'help.notes.2':'倍速只改变视频播放速度，平台是否认可足额时长由平台决定。',
+    'help.notes.3':'运行期间不要切换其他 LMS 课程，也不要关闭管理页。',
+    'help.notes.4':'完成与否以平台视频列表的完成勾为准。'
   },
   en:{
-    brand:'Learning Queue',nav:'Courses & Queue',
+    brand:'Learning Queue',nav:'Courses & Queue','nav.help':'How to use',
     'sidebar.normal':'Live mode · selected scope only',
     'hero.title':'Line up every unfinished lesson.',
     'hero.subtitle':'Filtered by the platform completion checkmarks; finished lessons are skipped automatically.',
@@ -388,7 +417,7 @@ const KY_UI={
     'scope.label':'Scope','scope.current':'Current course only','scope.global':'All courses',
     'scope.note.global':'Live all-courses mode: every enrolled course.','scope.note.current':'Live scope: the current course.',
     'rate.label':'Target playback speed','rate.aria':'Selected target speed',
-    'action.scan':'Scan selected scope','action.start':'Start queue','action.stop':'Stop & save',
+    'action.scan':'Scan selected scope','action.start':'Start queue','action.stop':'Stop & save','action.reset':'Force reset',
     'stats.total':'Video lessons','stats.completed':'Completed','stats.pending':'Remaining',
     'stats.actual':'Actual speed','stats.unknown':'Not playing yet',
     'course.standard':'Completion standard: checkmarks in the video list',
@@ -407,10 +436,39 @@ const KY_UI={
     'deadline.unknown':'Deadline unknown',
     launch:'Learning Queue','launch.running':'Learning Queue · Running',close:'Close ×',
     'att.unknown':'Attendance state unknown','att.fallback':'Attendance state {status}',
-    'menu.open':'Open e-Class Learning Queue'
+    'menu.open':'Open e-Class Learning Queue',
+    'help.eyebrow':'E-CLASS / GUIDE','help.title':'How to use',
+    'help.subtitle':'Even on your first try, just follow the steps in order.','help.level':'Beginner friendly',
+    'help.tip':'While it runs, do not close this management page or switch to another LMS course.',
+    'help.what.title':'What does this tool do?',
+    'help.what.body':'It plays the unfinished videos in your course and saves progress when the platform allows it. It does not answer quizzes or fake completion; completion is judged only by the checkmark in the platform video list.',
+    'help.prep.title':'Before you start',
+    'help.prep.1':'A computer with internet access, using Edge or Chrome.',
+    'help.prep.2':'Install the Tampermonkey extension in your browser.',
+    'help.prep.3':"Install this project's userscript and make sure it is enabled in Tampermonkey.",
+    'help.prep.4':'Open Kyungnam e-Class and sign in to your own account.',
+    'help.step1.title':'Step 1: open a course','help.step1.body':'Open the course you want to study and stay on the page that shows the video lesson list.',
+    'help.step2.title':'Step 2: open the learning queue','help.step2.body':'Click the "Learning Queue" button at the bottom-right of the page. You can also open it from the Tampermonkey menu.',
+    'help.step3.title':'Step 3: choose the scope','help.step3.body':'"Current course only" handles just this course. "All courses" goes through every regular course from the portal home. For a first run, use the current course.',
+    'help.step4.title':'Step 4: read the course','help.step4.body':'Click "Scan selected scope". The panel lists unfinished video lessons; completed ones are skipped automatically.',
+    'help.step5.title':'Step 5: start playback','help.step5.body':'Leave the speed at 1× and click "Start queue". The script opens a worker window and plays automatically; keep the original panel page open.',
+    'help.step6.title':'Step 6: let it run','help.step6.body':'The script plays, saves and checks platform progress automatically. Do not close the management panel or switch to another LMS course; you can do other things meanwhile.',
+    'help.step7.title':'Step 7: finish or stop','help.step7.body':'To stop early, click "Stop & save" and wait for the save and check to finish. The queue stops automatically when it is done.',
+    'help.faq.title':'Common questions',
+    'help.faq.q1':'The video did not load. Is time still counted?','help.faq.a1':'Yes. The platform counts time while the page stays open, so keep the player page open.',
+    'help.faq.q2':'Can I turn off the computer and go to sleep?','help.faq.a2':'Do not shut down the computer or close the browser or worker window. You can let the screen dim.',
+    'help.faq.q3':'Why does it say "Partly done"?','help.faq.a3':'Some lessons may be expired, not yet open, or the platform checkmark has not updated. The run log gives the reason.',
+    'help.faq.q4':'Can I start from the portal home?','help.faq.a4':'Yes. Switch the scope to "All courses" and start from the portal home.',
+    'help.faq.q5':'Will it change my grades?','help.faq.a5':"No. It only plays videos and clicks the platform's own save button; it does not write to grade endpoints.",
+    'help.faq.q6':'What if it gets stuck?','help.faq.a6':'Click "Stop & save" first. If nothing happens for a long time, click "Force reset" to abandon this queue, then reload and try again. Do not run several queues at once.',
+    'help.notes.title':'Keep in mind',
+    'help.notes.1':'Use it only on your own account.',
+    'help.notes.2':'Speed only changes video playback speed; whether the platform credits the full time is up to the platform.',
+    'help.notes.3':'While it runs, do not switch to another LMS course or close the management page.',
+    'help.notes.4':'Completion is judged only by the checkmark in the platform video list.'
   },
   ko:{
-    brand:'학습 대기열',nav:'강좌와 대기열',
+    brand:'학습 대기열',nav:'강좌와 대기열','nav.help':'사용 안내',
     'sidebar.normal':'정식 모드 · 선택한 범위로 실행',
     'hero.title':'미완료 차시를 차례대로 정리합니다.',
     'hero.subtitle':'플랫폼의 완료 표시로 선별하며, 완료된 차시는 자동으로 건너뜁니다.',
@@ -419,7 +477,7 @@ const KY_UI={
     'scope.label':'실행 범위','scope.current':'현재 강좌만','scope.global':'전체 강좌',
     'scope.note.global':'정식 전체 모드: 수강 중인 모든 강좌.','scope.note.current':'정식 범위: 현재 강좌.',
     'rate.label':'목표 재생 속도','rate.aria':'선택한 목표 배속',
-    'action.scan':'선택 범위 읽기','action.start':'대기열 시작','action.stop':'중지 및 저장',
+    'action.scan':'선택 범위 읽기','action.start':'대기열 시작','action.stop':'중지 및 저장','action.reset':'강제 초기화',
     'stats.total':'동영상 차시','stats.completed':'완료','stats.pending':'미완료',
     'stats.actual':'실제 재생 속도','stats.unknown':'아직 재생 전',
     'course.standard':'완료 기준: 동영상 목록의 완료 표시',
@@ -438,7 +496,36 @@ const KY_UI={
     'deadline.unknown':'마감 미상',
     launch:'학습 대기열','launch.running':'학습 대기열 · 실행 중',close:'닫기 ×',
     'att.unknown':'출석 상태 미상','att.fallback':'출석 상태 {status}',
-    'menu.open':'e-Class 학습 대기열 열기'
+    'menu.open':'e-Class 학습 대기열 열기',
+    'help.eyebrow':'E-CLASS / 사용 안내','help.title':'사용 안내',
+    'help.subtitle':'처음 사용해도 순서대로 따라 하면 됩니다.','help.level':'초보자용',
+    'help.tip':'실행 중에는 이 관리 페이지를 닫거나 다른 LMS 강좌로 전환하지 마세요.',
+    'help.what.title':'이 도구는 무엇을 하나요?',
+    'help.what.body':'강좌에서 아직 완료되지 않은 동영상을 자동으로 재생하고, 플랫폼이 허용할 때 진도를 저장합니다. 퀴즈를 대신 풀거나 완료를 조작하지 않으며, 완료 여부는 플랫폼 동영상 목록의 표시로만 판단합니다.',
+    'help.prep.title':'시작 전 준비',
+    'help.prep.1':'인터넷이 되는 컴퓨터와 Edge 또는 Chrome 브라우저.',
+    'help.prep.2':'브라우저에 Tampermonkey 확장을 설치합니다.',
+    'help.prep.3':'이 프로젝트의 사용자 스크립트를 설치하고 Tampermonkey에서 사용 중인지 확인합니다.',
+    'help.prep.4':'경남 e-Class를 열고 본인 계정으로 로그인합니다.',
+    'help.step1.title':'1단계: 강좌 열기','help.step1.body':'학습할 강좌에 들어가 동영상 차시 목록이 보이는 페이지에 머뭅니다.',
+    'help.step2.title':'2단계: 학습 대기열 열기','help.step2.body':'페이지 오른쪽 아래의 "학습 대기열" 버튼을 눌러 패널을 엽니다. Tampermonkey 메뉴에서 열 수도 있습니다.',
+    'help.step3.title':'3단계: 범위 선택','help.step3.body':'"현재 강좌만"은 이 강좌만 처리합니다. "전체 강좌"는 포털 홈에서 모든 정규 과목을 차례로 처리합니다. 처음에는 현재 강좌를 권장합니다.',
+    'help.step4.title':'4단계: 강좌 읽기','help.step4.body':'"선택 범위 읽기"를 누릅니다. 패널에 미완료 동영상 차시가 표시되고, 완료된 차시는 자동으로 건너뜁니다.',
+    'help.step5.title':'5단계: 재생 시작','help.step5.body':'재생 속도는 1×로 두고 "대기열 시작"을 누릅니다. 스크립트가 작업 창을 열어 자동 재생하며, 원래 패널 페이지는 계속 열어 두어야 합니다.',
+    'help.step6.title':'6단계: 완료될 때까지 기다리기','help.step6.body':'스크립트가 자동으로 재생·저장하고 플랫폼 진도를 확인합니다. 관리 패널을 닫거나 다른 LMS 강좌로 전환하지 마세요. 그동안 다른 일을 해도 됩니다.',
+    'help.step7.title':'7단계: 종료와 중지','help.step7.body':'일찍 끝내려면 "중지 및 저장"을 누르고 저장과 확인이 끝날 때까지 기다립니다. 대기열이 끝나면 자동으로 중지됩니다.',
+    'help.faq.title':'자주 묻는 질문',
+    'help.faq.q1':'동영상이 로드되지 않았는데 시간이 인정되나요?','help.faq.a1':'네. 플랫폼은 페이지가 열려 있는 시간을 계산하므로 재생 페이지를 열어 두면 됩니다.',
+    'help.faq.q2':'컴퓨터를 끄고 자도 되나요?','help.faq.a2':'컴퓨터를 끄거나 브라우저와 작업 창을 닫지 마세요. 화면이 어두워지는 것은 괜찮습니다.',
+    'help.faq.q3':'왜 "일부 미완료"로 표시되나요?','help.faq.a3':'만료되었거나 아직 개방되지 않은 차시가 있거나, 플랫폼 완료 표시가 아직 갱신되지 않았을 수 있습니다. 실행 기록에 이유가 표시됩니다.',
+    'help.faq.q4':'포털 홈에서 시작할 수 있나요?','help.faq.a4':'네. 범위를 "전체 강좌"로 바꾸고 포털 홈에서 시작하면 됩니다.',
+    'help.faq.q5':'성적이 바뀌나요?','help.faq.a5':'아니요. 동영상을 재생하고 플랫폼 자체 저장 버튼을 누를 뿐이며, 성적 API를 쓰지 않습니다.',
+    'help.faq.q6':'멈추면 어떻게 하나요?','help.faq.a6':'먼저 "중지 및 저장"을 누릅니다. 오랫동안 반응이 없으면 "강제 초기화"로 이 대기열을 포기한 뒤 페이지를 새로 고쳐 다시 시도하세요. 여러 대기열을 동시에 실행하지 마세요.',
+    'help.notes.title':'꼭 기억하세요',
+    'help.notes.1':'본인 계정에서만 사용하세요.',
+    'help.notes.2':'배속은 동영상 재생 속도만 바꾸며, 충분한 시간을 인정할지는 플랫폼이 결정합니다.',
+    'help.notes.3':'실행 중에는 다른 LMS 강좌로 전환하거나 관리 페이지를 닫지 마세요.',
+    'help.notes.4':'완료 여부는 플랫폼 동영상 목록의 완료 표시로만 판단합니다.'
   }
 };
 
@@ -470,6 +557,11 @@ const KY_LOC_RULES=[
   [/^课时链接格式发生变化，停止读取。$/,'The lesson link format changed; reading stopped.','차시 링크 형식이 변경되어 읽기를 중지했습니다.'],
   [/^课时列表出现重复标识，停止读取。$/,'Duplicate lesson identifiers found; reading stopped.','차시 목록에 중복 식별자가 있어 읽기를 중지했습니다.'],
   [/^首页没有找到课程入口。$/,'No course entry was found on the home page.','홈 페이지에서 강좌 입구를 찾지 못했습니다.'],
+  [/^进入课程失败：首页没有找到课程入口。$/,'Could not enter the course: no course entry was found on the home page.','강좌에 들어가지 못했습니다: 홈 페이지에서 강좌 입구를 찾지 못했습니다.'],
+  [/^门户首页没有发现课程入口。$/,'No course entry was found on the portal home.','포털 홈에서 강좌 입구를 찾지 못했습니다.'],
+  [/^点击课程入口后未跳转，已跳过本课程。$/,'The course entry did not navigate; this course was skipped.','강좌 입구를 눌렀지만 이동하지 않아 이 강좌를 건너뛰었습니다.'],
+  [/^课程课时列表无法读取（可能没有视频课时），已跳过本课程。$/,'The course lesson list could not be read (it may have no video lessons); this course was skipped.','강좌 차시 목록을 읽을 수 없어(동영상 차시가 없을 수 있음) 이 강좌를 건너뛰었습니다.'],
+  [/^门户另列非正规科目，全局模式仅处理正规科目列表。$/,'The portal lists non-regular courses separately; all-courses mode only handles the regular course list.','포털은 비정규 과목을 따로 표시하며, 전체 모드는 정규 과목 목록만 처리합니다.'],
   [/^未找到指定的视频单元。$/,'The requested video unit was not found.','지정한 동영상 단위를 찾지 못했습니다.'],
   [/^未找到平台出勤／结束按钮。$/,"Could not find the platform's attendance/exit button.",'플랫폼의 출석/종료 버튼을 찾지 못했습니다.'],
   [/^媒体停滞，正在重新加载原播放器一次。$/,'Media stalled; reloading the original player once.','미디어가 멈춰 원래 플레이어를 한 번 다시 로드합니다.'],
@@ -546,6 +638,7 @@ const KY_LOC_RULES=[
   [/^油猴没有返回工作窗口句柄。$/,'Tampermonkey did not return a worker-window handle.','Tampermonkey가 작업 창 핸들을 반환하지 않았습니다.'],
   [/^工作窗口关闭；最后一次保存需以平台为准。$/,'The worker window closed; the last save must be confirmed on the platform.','작업 창이 닫혔습니다. 마지막 저장은 플랫폼에서 확인해야 합니다.'],
   [/^正在停止并尝试平台保存；未确认的进度不会标为完成。$/,'Stopping and attempting a platform save; unconfirmed progress will not be marked complete.','중지하며 플랫폼 저장을 시도합니다. 확인되지 않은 진도는 완료로 표시하지 않습니다.'],
+  [/^已强制重置：不再尝试保存，平台已记录的进度不受影响；若工作窗口仍在，请手动关闭。$/,'Force reset: no further save will be attempted. Progress already recorded by the platform is unaffected; if a worker window is still open, close it manually.','강제 초기화: 더 이상 저장을 시도하지 않습니다. 플랫폼에 이미 기록된 진도는 그대로 유지됩니다. 작업 창이 남아 있으면 직접 닫아 주세요.'],
   [/^停止等待已超时，保存结果未确认。$/,'The stop wait timed out; the saved result is unconfirmed.','중지 대기가 시간 초과되어 저장 결과가 확인되지 않았습니다.'],
   [/^工作窗口超过 (\d+) 秒无响应，已关闭；保存结果未确认。$/,'The worker window was unresponsive for over $1 seconds and was closed; the saved result is unconfirmed.','작업 창이 $1초 넘게 응답하지 않아 닫았습니다. 저장 결과는 확인되지 않았습니다.'],
   [/^队列结束，部分课时仍未完成。$/,'Queue finished; some lessons are still unfinished.','대기열이 끝났습니다. 일부 차시가 아직 미완료입니다.'],
@@ -602,6 +695,8 @@ function kyNextCourse(state){
   r.courseKey=r.courseKeys[r.courseIndex];kyNavigate(state,KY_HOME,'home-next');
 }
 function kyIssue(state,text){const r=state.run;r.issues.push({courseKey:r.courseKey,lessonId:r.lessonId,message:text});r.ignored.push(r.lessonId);kyLog(r,text);kyNavigate(state,KY_COURSE,'course');}
+function kyCourseIssue(state,text){const r=state.run;r.issues.push({courseKey:r.courseKey,lessonId:null,message:text});kyLog(r,text);kySave(state);kyNextCourse(state);}
+function kyHasNonRegularCourses(){try{return typeof document!=='undefined'&&!!document.querySelector('#nr_card_list .nr_item');}catch(e){return false;}}
 function kySeconds(text){const p=String(text||'').match(/\d+(?::\d+){1,2}/)?.[0];return p?p.split(':').map(Number).reduce((s,n)=>s*60+n,0):null;}
 function kyClock(n){return Number.isFinite(n)?Math.floor(n/60)+':'+String(Math.floor(n%60)).padStart(2,'0'):'--:--';}
 function kyAttendanceText(unit){
@@ -772,6 +867,9 @@ function kyMedia(m){
 function kyAdvance(){
   if(kyBusy)return;const state=kyApplyStop(kyLoad()),r=state.run;
   if(r&&['running','stopping'].includes(r.status)&&!kyOwn(r)&&Date.now()-(r.lastAlive||0)>300000){r.status='error';kyLog(r,'检测到旧队列长时间无响应，已标记停止；如工作窗口仍在播放请手动关闭，然后可以重新开始。');kySave(state);return;}
+  // 强制重置等外部操作可能发生在没有窗口句柄的页面上；工作窗口自己发现
+  // 队列已终止时主动关闭，不再继续播放。
+  if(kyOwn(r)&&['stopped','error','complete','partial'].includes(r.status)){kyCloseWorker();return;}
   if(!kyOwn(r)||!['running','stopping'].includes(r.status))return;
   kyBusy=true;
   try{
@@ -844,13 +942,21 @@ function kyAdvance(){
       throw new Error('视频课时身份不一致。');
     }
     if(page.kind==='home'){
-      if(!['home-initial','home-next'].includes(r.phase))return;
       if(r.phase==='home-initial'){
-        const allowed=page.courses.filter(c=>c.allowed);if(!allowed.length)throw new Error('没有发现范围内的课程。');
-        r.courseKeys=allowed.map(c=>c.key);r.courseIndex=0;r.courseKey=r.courseKeys[0];
+        const allowed=page.courses.filter(c=>c.allowed);if(!allowed.length)throw new Error('门户首页没有发现课程入口。');
+        r.courseKeys=[...new Set(allowed.map(c=>c.key))];r.courseIndex=0;r.courseKey=r.courseKeys[0];
         for(const c of page.courses)state.catalog[c.key]={...state.catalog[c.key],...c};
-      }
-      assertCourseScope(r.courseKey,r);r.phase='course';r.changedAt=now;kySave(state);clickCourseCard(r.courseKey);return;
+        // 非正规科目在门户的另一份列表里，全局模式不处理；留下日志说明，避免“全局完成”的假象。
+        if(kyHasNonRegularCourses())kyLog(r,'门户另列非正规科目，全局模式仅处理正规科目列表。');
+      }else if(r.phase==='course'){
+        // 已点击过一次课程卡但页面没跳转：先给导航宽限，再按课程级跳过，别让整队卡死。
+        if(now-(r.courseClickAt||0)>20000)kyCourseIssue(state,'点击课程入口后未跳转，已跳过本课程。');
+        else{r.lastAlive=now;kySave(state);}
+        return;
+      }else if(r.phase!=='home-next')return;
+      assertCourseScope(r.courseKey,r);r.phase='course';r.changedAt=now;r.courseClickAt=now;r.courseDetailAt=0;kySave(state);
+      try{clickCourseCard(r.courseKey);}catch(e){kyCourseIssue(state,'进入课程失败：首页没有找到课程入口。');}
+      return;
     }
     assertCourseScope(page.courseKey,r);if(page.courseKey!==r.courseKey)throw new Error('课程身份发生变化，未操作其他课程。');
     if(r.phase==='blocked-save'&&page.kind!=='player'){
@@ -873,6 +979,13 @@ function kyAdvance(){
       const l=chooseLesson(page,r);
       if(!l){for(const x of page.lessons.filter(x=>x.videoCompletion!=='complete'&&!r.ignored.includes(x.id))){r.issues.push({courseKey:r.courseKey,lessonId:x.id,message:'未开放或状态未知'});r.ignored.push(x.id);}kySave(state);kyNextCourse(state);return;}
       r.lessonId=l.id;r.lessonExpired=!!l.expired;r.repeats={};r.noProgress=0;kyLog(r,'准备课时：'+l.title+(l.expired?'（已过期，不保证补成）':''));kyNavigate(state,l.url,'detail');return;
+    }
+    if(page.kind==='course-detail'){
+      // 课程页没有视频课时列表（或仍在慢渲染）：宽限 10 秒后按课程级跳过。
+      if(!['course','confirm-lesson'].includes(r.phase))return;
+      if(!r.courseDetailAt)r.courseDetailAt=now;
+      if(now-r.courseDetailAt<10000){r.lastAlive=now;kySave(state);return;}
+      kyCourseIssue(state,'课程课时列表无法读取（可能没有视频课时），已跳过本课程。');return;
     }
     if(page.kind==='detail'){
       if(!['detail','verify'].includes(r.phase))return;
@@ -976,6 +1089,19 @@ function kyStop(){
   if(kyOwn(r))kyAdvance();
   setTimeout(()=>{const s=kyLoad();if(s.run?.token===r.token&&s.run.status==='stopping'){s.run.status='stopped';kyLog(s.run,'停止等待已超时，保存结果未确认。');kySave(s);kyChild?.close();}},60000);
 }
+// 网络卡住时“停止并保存”可能一直等不到平台响应；强制重置只放弃本地队列，
+// 不写任何进度，由用户关闭可能仍在播放的工作窗口。
+function kyForceReset(){
+  const state=kyLoad(),r=state.run;
+  if(!r||!['running','stopping','error'].includes(r.status))return;
+  r.status='stopped';r.phase='reset';r.lastAlive=Date.now();
+  r.needsSaveRefresh=false;r.attendanceExitStarted=false;r.verifyErrorAt=0;
+  kyLog(r,'已强制重置：不再尝试保存，平台已记录的进度不受影响；若工作窗口仍在，请手动关闭。');
+  kySave(state);
+  globalThis.__kyQueueController?.stop();
+  if(kyOwn(r))window.close();
+  else{try{kyChild?.close();}catch(e){}kyChild=null;}
+}
 function kyParentWatchdog(){
   const s=kyLoad(),r=s.run;if(!r||kyOwn(r)||!kyChild||kyChild.closed)return;
   const limit=kyGrace(120000,240000);
@@ -1018,8 +1144,16 @@ function kyBoot(){
 }
 
 
-let kyShadow,kyPanel,kySelected=null,kyNoticeLang=null;
+let kyShadow,kyPanel,kySelected=null,kyNoticeLang=null,kyView='queue';
 function kyPanelOpen(open){kyPanel.hidden=!open;if(open)kyRender();}
+function kyShowView(next){
+  kyView=next;if(!kyShadow)return;
+  const q=kyShadow.getElementById('view-queue'),h=kyShadow.getElementById('view-help');
+  if(!q||!h)return;
+  q.hidden=next!=='queue';h.hidden=next!=='help';
+  for(const [id,v] of [['nav-queue','queue'],['nav-help','help']]){const b=kyShadow.getElementById(id);if(!b)continue;b.classList.toggle('nav-active',v===next);b.setAttribute('aria-pressed',String(v===next));}
+  if(kyPanel)kyPanel.scrollTop=0;
+}
 function kyApplyLabels(){for(const el of kyShadow.querySelectorAll('[data-ky]'))el.textContent=kyT(el.getAttribute('data-ky'));}
 function kyMountPanel(){
   if(document.getElementById('kyungnam-queue-root'))return;
@@ -1030,10 +1164,11 @@ function kyMountPanel(){
   const safe=fn=>()=>{try{fn();}catch(e){note(e.message);}};
   const updatePrefs=extra=>{const p={...kyPrefs(),...extra};GM_setValue('kyungnam-queue-settings',p);if(extra.lang)kySetLang(extra.lang);kyRender();};
   $('ky-launch').onclick=()=>kyPanelOpen(kyPanel.hidden);$('ky-close').onclick=()=>kyPanelOpen(false);
+  $('nav-queue').onclick=()=>kyShowView('queue');$('nav-help').onclick=()=>kyShowView('help');
   for(const [id,lang] of [['lang-zh','zh'],['lang-en','en'],['lang-ko','ko']])$(id).onclick=()=>updatePrefs({lang});
   $('current').onclick=()=>updatePrefs({mode:'current'});$('global').onclick=()=>updatePrefs({mode:'global'});
   $('rate').oninput=e=>updatePrefs({rate:parseRate(e.target.value)});
-  $('scan').onclick=safe(kyScan);$('start').onclick=safe(()=>kyStart('play'));$('stop').onclick=safe(kyStop);
+  $('scan').onclick=safe(kyScan);$('start').onclick=safe(()=>kyStart('play'));$('stop').onclick=safe(kyStop);$('reset').onclick=safe(kyForceReset);
   let kyRenderSig='';
   kyRender=()=>{
     const s=kyLoad(),r=s.run,p=kyPrefs(),running=['running','stopping'].includes(r?.status);
@@ -1054,6 +1189,7 @@ function kyMountPanel(){
     $('scope-note').textContent=kyT(p.mode==='global'?'scope.note.global':'scope.note.current');
     const footer=kyShadow.getElementById('sidebar-footer-text');if(footer)footer.textContent=kyT('sidebar.normal');
     for(const n of ['current','global','rate','scan','start'])$(n).disabled=running;$('stop').disabled=!running;
+    $('reset').disabled=!r||!['running','stopping','error'].includes(r.status);
     $('actual-rate').textContent=r?.actualRate?r.actualRate+'×':kyT('stats.unknown');
     const statusLabel=r?(kyT('status.'+r.status)==='status.'+r.status?r.status:kyT('status.'+r.status)):'';
     const mediaClock=n=>Number.isFinite(n)?Math.floor(n/60)+':'+String(Math.floor(n%60)).padStart(2,'0'):'--:--';
@@ -1073,7 +1209,7 @@ function kyMountPanel(){
     $('queue-count').textContent=kyT('queue.count',{n:queue.length})+(expired.length?kyT('queue.expired',{n:expired.length}):'');$('empty').hidden=displayed.length!==0;
     $('lessons').replaceChildren(...displayed.map((l,i)=>{const row=document.createElement('div');row.className='lesson';const n=document.createElement('span'),wrap=document.createElement('div'),name=document.createElement('h3'),meta=document.createElement('small'),duration=document.createElement('span'),deadline=document.createElement('span');n.className='ordinal';n.textContent=l.expired?'—':String(i+1).padStart(2,'0');name.textContent=l.title;meta.textContent=l.position||(l.week?kyT('week',{n:l.week}):kyT('week.unknown'));if(l.expired||l.attendance==='attended'){const b=document.createElement('span');b.className='badge';b.textContent=l.expired?kyT('badge.expired'):kyT('badge.attended');meta.append(b);}wrap.append(name,meta);duration.className='duration';duration.textContent=l.duration||'—';deadline.className=l.expired?'deadline expired':'deadline';deadline.textContent=l.deadline||kyT('deadline.unknown');row.append(n,wrap,duration,deadline);return row;}));
   };
-  kyRender();
+  kyRender();kyShowView(kyView);
 }
 
 

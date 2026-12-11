@@ -1,5 +1,13 @@
-let kyShadow,kyPanel,kySelected=null,kyNoticeLang=null;
+let kyShadow,kyPanel,kySelected=null,kyNoticeLang=null,kyView='queue';
 function kyPanelOpen(open){kyPanel.hidden=!open;if(open)kyRender();}
+function kyShowView(next){
+  kyView=next;if(!kyShadow)return;
+  const q=kyShadow.getElementById('view-queue'),h=kyShadow.getElementById('view-help');
+  if(!q||!h)return;
+  q.hidden=next!=='queue';h.hidden=next!=='help';
+  for(const [id,v] of [['nav-queue','queue'],['nav-help','help']]){const b=kyShadow.getElementById(id);if(!b)continue;b.classList.toggle('nav-active',v===next);b.setAttribute('aria-pressed',String(v===next));}
+  if(kyPanel)kyPanel.scrollTop=0;
+}
 function kyApplyLabels(){for(const el of kyShadow.querySelectorAll('[data-ky]'))el.textContent=kyT(el.getAttribute('data-ky'));}
 function kyMountPanel(){
   if(document.getElementById('kyungnam-queue-root'))return;
@@ -10,10 +18,11 @@ function kyMountPanel(){
   const safe=fn=>()=>{try{fn();}catch(e){note(e.message);}};
   const updatePrefs=extra=>{const p={...kyPrefs(),...extra};GM_setValue('kyungnam-queue-settings',p);if(extra.lang)kySetLang(extra.lang);kyRender();};
   $('ky-launch').onclick=()=>kyPanelOpen(kyPanel.hidden);$('ky-close').onclick=()=>kyPanelOpen(false);
+  $('nav-queue').onclick=()=>kyShowView('queue');$('nav-help').onclick=()=>kyShowView('help');
   for(const [id,lang] of [['lang-zh','zh'],['lang-en','en'],['lang-ko','ko']])$(id).onclick=()=>updatePrefs({lang});
   $('current').onclick=()=>updatePrefs({mode:'current'});$('global').onclick=()=>updatePrefs({mode:'global'});
   $('rate').oninput=e=>updatePrefs({rate:parseRate(e.target.value)});
-  $('scan').onclick=safe(kyScan);$('start').onclick=safe(()=>kyStart('play'));$('stop').onclick=safe(kyStop);
+  $('scan').onclick=safe(kyScan);$('start').onclick=safe(()=>kyStart('play'));$('stop').onclick=safe(kyStop);$('reset').onclick=safe(kyForceReset);
   let kyRenderSig='';
   kyRender=()=>{
     const s=kyLoad(),r=s.run,p=kyPrefs(),running=['running','stopping'].includes(r?.status);
@@ -34,6 +43,7 @@ function kyMountPanel(){
     $('scope-note').textContent=kyT(p.mode==='global'?'scope.note.global':'scope.note.current');
     const footer=kyShadow.getElementById('sidebar-footer-text');if(footer)footer.textContent=kyT('sidebar.normal');
     for(const n of ['current','global','rate','scan','start'])$(n).disabled=running;$('stop').disabled=!running;
+    $('reset').disabled=!r||!['running','stopping','error'].includes(r.status);
     $('actual-rate').textContent=r?.actualRate?r.actualRate+'×':kyT('stats.unknown');
     const statusLabel=r?(kyT('status.'+r.status)==='status.'+r.status?r.status:kyT('status.'+r.status)):'';
     const mediaClock=n=>Number.isFinite(n)?Math.floor(n/60)+':'+String(Math.floor(n%60)).padStart(2,'0'):'--:--';
@@ -53,5 +63,5 @@ function kyMountPanel(){
     $('queue-count').textContent=kyT('queue.count',{n:queue.length})+(expired.length?kyT('queue.expired',{n:expired.length}):'');$('empty').hidden=displayed.length!==0;
     $('lessons').replaceChildren(...displayed.map((l,i)=>{const row=document.createElement('div');row.className='lesson';const n=document.createElement('span'),wrap=document.createElement('div'),name=document.createElement('h3'),meta=document.createElement('small'),duration=document.createElement('span'),deadline=document.createElement('span');n.className='ordinal';n.textContent=l.expired?'—':String(i+1).padStart(2,'0');name.textContent=l.title;meta.textContent=l.position||(l.week?kyT('week',{n:l.week}):kyT('week.unknown'));if(l.expired||l.attendance==='attended'){const b=document.createElement('span');b.className='badge';b.textContent=l.expired?kyT('badge.expired'):kyT('badge.attended');meta.append(b);}wrap.append(name,meta);duration.className='duration';duration.textContent=l.duration||'—';deadline.className=l.expired?'deadline expired':'deadline';deadline.textContent=l.deadline||kyT('deadline.unknown');row.append(n,wrap,duration,deadline);return row;}));
   };
-  kyRender();
+  kyRender();kyShowView(kyView);
 }

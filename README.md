@@ -1,16 +1,125 @@
-# Kyungnam e-Class Study Queue
+# 庆南 e-Class 学习队列 · Kyungnam e-Class Study Queue
 
-Tampermonkey userscript for the Kyungnam e-Class site. It provides a course queue, incomplete-lesson overview, current-course/global selection, and Chinese, English and Korean interfaces.
+[中文](#中文) · [English](#english) · [한국어](#한국어)
 
-## Installation
+一个庆南 e-Class 的 Tampermonkey（油猴）用户脚本：按平台显示的视频完成勾，自动播放未完成课时，并在每次保存后核对平台进度。界面支持中文、English、한국어。
 
-Install Tampermonkey in a supported browser, then install `outputs/kyungnam-study-queue.user.js` from this repository or its release. Open e-Class and use the floating queue button. Keep the management tab open while the queue runs.
+---
 
-## Playback and attendance
+## 中文
 
-The rate selector requests speeds from 1× to 16×; actual playback and credited attendance depend on the browser and the platform. Higher speed does not guarantee proportionally shorter credited time. The script uses the site's attendance/exit control and checks the returned platform record. Media or attendance behavior and full automatic progression vary by course and have not been verified for every course.
+### 这是什么
 
-## Build and test
+这个脚本会在庆南 e-Class 里帮你把还没完成的视频课按顺序播放：自动打开课时、静音播放、结束、保存，并回到课时列表核对平台的完成勾。
+
+它**不会**替你答题，**不会**替你做作业，也**不会**伪造完成记录。是否完成只以平台视频列表里的勾为准。
+
+### 功能
+
+- 当前课程 / 全局课程两种范围；全局模式从门户首页逐门处理正规科目。
+- 只处理平台标记为“未完成”的视频课时，已完成的自动跳过。
+- 过期课时默认跳过；课程读不到课时列表、入口打不开时记录原因并继续下一门。
+- 界面支持中文 / English / 한국어，可在面板内切换，设置保存在浏览器本地。
+- 内置面向零基础用户的“使用说明”页面。
+- 网络卡顿时可用“强制重置”立即放弃本次队列，不再尝试保存。
+- 媒体加载失败时保持页面打开，等待平台按在场时间累计出勤（平台规则见下文）。
+
+### 安装
+
+1. 在 Edge 或 Chrome 中安装 [Tampermonkey](https://www.tampermonkey.net/) 扩展。
+2. 下载本仓库的 `outputs/kyungnam-study-queue.user.js`。
+3. 打开 Tampermonkey 管理面板 → “实用工具 / Utilities” → “从文件导入 / Import from file”，选择刚下载的 `.user.js`；也可以新建脚本后粘贴全部内容。
+4. 确认脚本只匹配 `https://cyber.kyungnam.ac.kr/ilos/*` 并已启用。
+5. 打开 e-Class 页面，右下角会出现“学习队列”按钮。
+
+### 使用（零基础）
+
+1. 登录 e-Class，进入要学习的课程，停在能看到视频课时列表的页面。
+2. 点右下角“学习队列”，打开面板。第一次建议先用“仅当前课程”。
+3. 点“读取所选范围”，确认未完成课时列表。
+4. 播放速度先保持 1×，点“开始队列”。
+5. 脚本会新开一个工作窗口自动播放；**原来的管理页面不要关**。
+6. 想提前结束时点“停止并保存”，等保存与核对完成。队列跑完会自动停止。如果网络卡住导致长时间没有反应，点“强制重置”立即放弃本次队列（不会声称保存成功），然后刷新页面重试。
+
+面板左侧还有“使用说明”页面，里面有更详细的步骤和常见问题。
+
+### 出勤与完成判定
+
+平台出勤由播放页的在场心跳累计，心跳不包含视频进度；媒体位置只在退出时提交。因此即使视频流没有加载出来，只要播放页保持打开，平台仍会累计出勤时间。脚本据此会在媒体失败时保持页面等待出勤，而不是立刻切走。
+
+完成与否只看平台视频列表的完成勾。出现“部分未完成”通常表示有课时过期、未开放，或平台尚未更新勾；运行记录会写明原因。
+
+### 构建与测试
+
+需要 Python 3 与 Node.js。在仓库根目录：
+
+```sh
+KY_UPDATE_BASE= python3 work/userscript/build.py
+node --test work/userscript/test.mjs work/extension/test/*.test.mjs
+```
+
+空的 `KY_UPDATE_BASE` 会生成不含自动更新地址的干净脚本。若要给自己的构建配置更新源，复制 `work/userscript/local.config.example.json` 为 `local.config.json` 并填写 `updateBase`；只使用你信任的地址。
+
+### 隐私
+
+- 不读取账号、密码或成绩，不上传任何数据，没有遥测。
+- 只使用浏览器本地存储保存设置与课程读取结果。
+- 仓库不包含真实课程标识、学生信息或页面抓包。
+
+### 限制与声明
+
+- 仅适用于 `cyber.kyungnam.ac.kr` 的 e-Class，与学校官方无关。
+- 请只在自己的账号上使用，并遵守平台与学校的规定。
+- 倍速只改变媒体播放速度，平台是否认可足额时长由平台决定。
+- 全局模式只处理门户首页的正规科目；非正规科目在单独列表页，不纳入。
+- 自动播放、保存和出勤行为可能随平台更新而变化，实机结果以平台为准。
+
+---
+
+## English
+
+### What this is
+
+A Tampermonkey userscript for Kyungnam e-Class. It plays unfinished video lessons in order, saves through the platform's own controls, and checks the platform completion checkmark after each save. The interface switches between Chinese, English and Korean.
+
+It does **not** answer quizzes, do assignments, or fake completion. Completion is judged only by the checkmark in the platform video list.
+
+### Features
+
+- Current-course and all-courses scopes; all-courses mode walks every regular course from the portal home.
+- Plays only lessons marked unfinished by the platform; completed lessons are skipped.
+- Expired lessons are skipped by default. If a course has no readable lesson list or its entry cannot be opened, the reason is recorded and the queue moves on.
+- Chinese / English / 한국어 interface, switchable in the panel and stored locally.
+- A built-in "How to use" page written for people new to computers.
+- A **Force reset** button abandons the current queue immediately when the network stalls, without attempting a save.
+- If media fails to load, the page stays open so the platform can accrue attendance by presence.
+
+### Install
+
+1. Install [Tampermonkey](https://www.tampermonkey.net/) in Edge or Chrome.
+2. Download `outputs/kyungnam-study-queue.user.js` from this repository.
+3. In Tampermonkey, open **Utilities → Import from file** and choose the downloaded `.user.js`; or create a new script and paste the whole file.
+4. Confirm that the script matches only `https://cyber.kyungnam.ac.kr/ilos/*` and is enabled.
+5. Open e-Class. A **Learning Queue** button appears at the bottom-right.
+
+### Usage (beginner)
+
+1. Sign in to e-Class and open the course whose video lesson list you can see.
+2. Click **Learning Queue** at the bottom-right. For a first run, use **Current course only**.
+3. Click **Scan selected scope** and check the unfinished lesson list.
+4. Leave the speed at 1× and click **Start queue**.
+5. The script opens a worker window and plays automatically. **Keep the management page open.**
+6. To stop early, click **Stop & save** and wait for the save and check to finish. The queue stops automatically when done. If the network stalls and nothing happens for a long time, click **Force reset** to abandon the queue immediately (no save is claimed), then reload and try again.
+
+The sidebar also contains a **How to use** page with detailed steps and common questions.
+
+### Attendance and completion
+
+The platform accrues attendance from presence heartbeats on the player page; heartbeats carry no video progress, and media position is submitted on exit. So even if the video stream never loads, attendance can still accrue while the page stays open. The script therefore keeps the page open after a media failure instead of leaving immediately.
+
+Completion is judged only by the checkmark in the platform video list. "Partly done" usually means some lessons are expired, not yet open, or the platform has not updated the checkmark; the run log gives the reason.
+
+### Build and test
 
 Requires Python 3 and Node.js. From the repository root:
 
@@ -19,6 +128,88 @@ KY_UPDATE_BASE= python3 work/userscript/build.py
 node --test work/userscript/test.mjs work/extension/test/*.test.mjs
 ```
 
-The empty `KY_UPDATE_BASE` produces a script without an automatic update URL. To configure an update endpoint for your own build, copy `work/userscript/local.config.example.json` to `local.config.json` and set `updateBase`. Only use an endpoint you trust.
+An empty `KY_UPDATE_BASE` produces a clean script with no automatic update URL. To use your own update endpoint, copy `work/userscript/local.config.example.json` to `local.config.json` and set `updateBase`. Only use an endpoint you trust.
 
-The repository excludes local course-page captures, account data, and local configuration. The attendance parser tests use a synthetic fixture.
+### Privacy
+
+- No account, password or grade access; no uploads; no telemetry.
+- Settings and course snapshots stay in browser-local storage.
+- The repository contains no real course identifiers, student data or page captures.
+
+### Limitations
+
+- Works only on Kyungnam e-Class at `cyber.kyungnam.ac.kr`; not affiliated with the university.
+- Use it only on your own account and follow platform and university rules.
+- Speed only changes media playback speed; whether the platform credits the full time is up to the platform.
+- All-courses mode covers only the regular course list on the portal home; non-regular courses live on a separate page and are out of scope.
+- Playback, saving and attendance behavior may change when the platform updates; the platform is authoritative.
+
+---
+
+## 한국어
+
+### 소개
+
+경남 e-Class용 Tampermonkey 사용자 스크립트입니다. 아직 완료되지 않은 동영상 차시를 순서대로 재생하고, 플랫폼 자체 저장 버튼으로 저장한 뒤 플랫폼의 완료 표시를 확인합니다. 인터페이스는 중국어, 영어, 한국어를 지원합니다.
+
+퀴즈를 대신 풀거나 과제를 대신 하거나 완료를 조작하지 **않습니다**. 완료 여부는 플랫폼 동영상 목록의 완료 표시로만 판단합니다.
+
+### 기능
+
+- 현재 강좌 / 전체 강좌 범위. 전체 강좌 모드는 포털 홈에서 모든 정규 과목을 차례로 처리합니다.
+- 플랫폼이 미완료로 표시한 차시만 재생하고, 완료된 차시는 건너뜁니다.
+- 만료된 차시는 기본으로 건너뜁니다. 강좌의 차시 목록을 읽을 수 없거나 입구를 열 수 없으면 이유를 기록하고 다음 강좌로 넘어갑니다.
+- 중국어 / 영어 / 한국어 인터페이스를 패널에서 전환할 수 있으며 설정은 브라우저에 저장됩니다.
+- 컴퓨터가 익숙하지 않은 사용자를 위한 "사용 안내" 페이지가 내장되어 있습니다.
+- 네트워크가 멈출 때 **강제 초기화** 버튼으로 현재 대기열을 즉시 포기할 수 있으며 저장을 시도하지 않습니다.
+- 미디어가 로드되지 않아도 페이지를 열어 두어 플랫폼이 접속 시간으로 출석을 누적하게 합니다.
+
+### 설치
+
+1. Edge 또는 Chrome에 [Tampermonkey](https://www.tampermonkey.net/) 확장을 설치합니다.
+2. 이 저장소의 `outputs/kyungnam-study-queue.user.js`를 내려받습니다.
+3. Tampermonkey 관리 패널 → **유틸리티 / Utilities** → **파일에서 가져오기 / Import from file**에서 내려받은 `.user.js`를 선택합니다. 새 스크립트를 만들어 전체 내용을 붙여 넣어도 됩니다.
+4. 스크립트가 `https://cyber.kyungnam.ac.kr/ilos/*`에만 적용되고 사용 중인지 확인합니다.
+5. e-Class를 열면 오른쪽 아래에 **학습 대기열** 버튼이 나타납니다.
+
+### 사용 방법 (초보자)
+
+1. e-Class에 로그인하고 동영상 차시 목록이 보이는 강좌에 들어갑니다.
+2. 오른쪽 아래 **학습 대기열**을 눌러 패널을 엽니다. 처음에는 **현재 강좌만**을 권장합니다.
+3. **선택 범위 읽기**를 눌러 미완료 차시 목록을 확인합니다.
+4. 재생 속도는 1×로 두고 **대기열 시작**을 누릅니다.
+5. 스크립트가 작업 창을 열어 자동으로 재생합니다. **원래 관리 페이지는 닫지 마세요.**
+6. 일찍 끝내려면 **중지 및 저장**을 누르고 저장과 확인이 끝날 때까지 기다립니다. 대기열이 끝나면 자동으로 중지됩니다. 네트워크가 멈춰 오랫동안 반응이 없으면 **강제 초기화**로 대기열을 즉시 포기하고(저장 성공을 주장하지 않음) 페이지를 새로 고쳐 다시 시도하세요.
+
+사이드바의 **사용 안내** 페이지에 더 자세한 단계와 자주 묻는 질문이 있습니다.
+
+### 출석과 완료 판정
+
+플랫폼 출석은 재생 페이지의 접속 하트비트로 누적되며, 하트비트에는 동영상 진도가 포함되지 않습니다. 미디어 위치는 종료할 때만 전송됩니다. 따라서 동영상 스트림이 로드되지 않아도 페이지가 열려 있으면 출석 시간이 누적될 수 있습니다. 그래서 스크립트는 미디어 오류 후 바로 빠져나가지 않고 페이지를 열어 둡니다.
+
+완료 여부는 플랫폼 동영상 목록의 완료 표시로만 판단합니다. "일부 미완료"는 보통 만료되었거나 아직 개방되지 않은 차시가 있거나 플랫폼 표시가 아직 갱신되지 않은 경우이며, 실행 기록에 이유가 남습니다.
+
+### 빌드와 테스트
+
+Python 3와 Node.js가 필요합니다. 저장소 루트에서:
+
+```sh
+KY_UPDATE_BASE= python3 work/userscript/build.py
+node --test work/userscript/test.mjs work/extension/test/*.test.mjs
+```
+
+`KY_UPDATE_BASE`를 비우면 자동 업데이트 주소가 없는 깨끗한 스크립트가 생성됩니다. 직접 만든 업데이트 주소를 쓰려면 `work/userscript/local.config.example.json`을 `local.config.json`으로 복사하고 `updateBase`를 설정하세요. 신뢰하는 주소만 사용하세요.
+
+### 개인정보
+
+- 계정, 비밀번호, 성적을 읽지 않고 어떤 데이터도 업로드하지 않으며 텔레메트리가 없습니다.
+- 설정과 강좌 읽기 결과는 브라우저 로컬 저장소에만 보관됩니다.
+- 저장소에는 실제 강좌 식별자, 학생 정보, 페이지 캡처가 포함되지 않습니다.
+
+### 제한 사항
+
+- `cyber.kyungnam.ac.kr`의 경남 e-Class에서만 동작하며 학교 공식 도구가 아닙니다.
+- 본인 계정에서만 사용하고 플랫폼과 학교 규정을 지켜 주세요.
+- 배속은 미디어 재생 속도만 바꾸며, 충분한 시간을 인정할지는 플랫폼이 결정합니다.
+- 전체 강좌 모드는 포털 홈의 정규 과목 목록만 처리합니다. 비정규 과목은 별도 목록 페이지에 있어 범위에 포함되지 않습니다.
+- 재생, 저장, 출석 동작은 플랫폼 업데이트에 따라 달라질 수 있으며 최종 기준은 플랫폼입니다.
