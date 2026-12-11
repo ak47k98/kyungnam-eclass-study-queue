@@ -1,0 +1,21 @@
+<!doctype html>
+<html lang="zh-CN">
+<head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>e-Class 学习队列</title><link rel="stylesheet" href="dashboard.css"><link rel="stylesheet" href="dashboard-extra.css"></head>
+<body>
+  <aside class="sidebar"><a class="brand" href="dashboard.html"><span class="brand-icon">e</span><span data-ky="brand">学习队列</span></a><span class="university">KYUNGNAM UNIVERSITY</span><nav><span class="nav-active">▤ &nbsp; <span data-ky="nav">课程与队列</span></span></nav><div class="sidebar-footer"><span class="dot"></span><span id="sidebar-footer-text" data-ky="sidebar.normal">正式模式 · 按所选范围运行</span></div></aside>
+  <main>
+    <header><div><p class="eyebrow">E-CLASS / LEARNING QUEUE</p><h1 data-ky="hero.title">把未完成的课时，排清楚。</h1><p class="subtitle" data-ky="hero.subtitle">依据平台的视频完成勾筛选，已完成的课时自动跳过。</p></div><span class="chip" id="source">待连接</span></header>
+    <div class="notice" role="status" id="message">自动跳过过期课时，默认静音连续播放其余未完成视频。完整播放与保存仍待核实，倍速不能保证缩短平台认可时间。</div>
+    <section class="connection"><label for="source-tab">LMS 标签页</label><select id="source-tab"><option value="">请选择已打开的课程</option></select></section>
+    <section class="controls" aria-label="运行设置">
+      <div><span class="label" data-ky="scope.label">运行范围</span><div class="segments" role="group" aria-label="运行范围"><button class="selected" id="current" aria-pressed="true" data-ky="scope.current">仅当前课程</button><button id="global" aria-pressed="false" data-ky="scope.global">全局课程</button></div><p id="scope-note">正式范围：当前课程。</p></div>
+      <div class="rate"><div class="label"><label for="rate" data-ky="rate.label">期望播放速度</label><output id="rate-label" for="rate" aria-label="已选择的期望倍速">1×</output></div><input type="range" id="rate" min="1" max="16" step="1" value="1"><span class="rate-ticks"><span>1×</span><span>8×</span><span>16×</span></span></div>
+      <div class="actions"><button id="scan" class="secondary" data-ky="action.scan">读取所选范围</button><button id="start" disabled class="primary" data-ky="action.start">开始队列</button><button id="stop" disabled class="secondary" data-ky="action.stop">停止并保存</button></div>
+    </section>
+    <section class="stats" aria-label="课程概况"><div><span data-ky="stats.total">视频课时</span><strong id="total">—</strong></div><div><span data-ky="stats.completed">已完成</span><strong id="completed">—</strong></div><div><span data-ky="stats.pending">待完成</span><strong id="pending">—</strong></div><div><span data-ky="stats.actual">实际播放速度</span><strong id="actual-rate" class="unverified">尚未播放</strong></div></section>
+    <section id="catalog" class="catalog" aria-label="课程完成概况"></section>
+    <section class="course-panel"><div class="course-heading"><div><span id="course-badge" class="chip subtle">—</span><h2 id="course-title">等待读取课程</h2><p data-ky="course.standard">完成标准：视频列表的完成勾</p></div><span id="queue-count" class="queue-count"></span></div><div id="lessons" aria-live="polite"></div><div id="empty" hidden data-ky="course.empty">该课程没有可播放的未完成课时。请核对未开放或未知状态。</div></section>
+    <section class="run-panel"><h2 data-ky="run.title">运行记录</h2><p id="run-status">未运行</p><ol id="run-log"></ol></section>
+    <footer data-ky="footer">1–16× 为期望媒体速度，尚未实测高倍速。平台要求足额学习时长，必要时会真实重复播放；每次保存后核对平台进度。媒体未加载、登录验证或保存异常时停止。请勿在队列运行期间切换其他 LMS 课程。</footer>
+  </main><script type="module" src="src/dashboard.mjs"></script>
+</body></html>

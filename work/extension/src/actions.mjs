@@ -1,0 +1,152 @@
+// Use site controls and real HTML media only; never write progress endpoints.
+const normalizeConfirm=message=>String(message).replace(/\u00a0/g,' ').replace(/[\r\n\t]+/g,' ').replace(/\s+/g,' ').trim();
+const pageWindowRef=()=>typeof unsafeWindow!=='undefined'?unsafeWindow:window;
+// 平台的确认框可能在异步请求之后才弹；补丁必须在点击后继续存活一小段时间。
+// 只自动接受已知的提示，其余（认证、其他设备）原样交给页面自己的 confirm。
+const kyConfirmPolicies=[];
+let kyConfirmInstalled=false;
+function kyArmConfirm(match,ttl=30000){
+  if(!kyConfirmInstalled){
+    const base=pageWindowRef().confirm;
+    const wrap=function(message){
+      const text=normalizeConfirm(message),now=Date.now();
+      for(let i=kyConfirmPolicies.length-1;i>=0;i--){
+        const p=kyConfirmPolicies[i];
+        if(p.until<now){kyConfirmPolicies.splice(i,1);continue;}
+        if(p.match(text))return true;
+      }
+      return base.call(pageWindowRef(),message);
+    };
+    pageWindowRef().confirm=wrap;
+    kyConfirmInstalled=true;
+  }
+  kyConfirmPolicies.push({until:Date.now()+ttl,match});
+}
+export function clickCourseCard(key) {
+  const a=Array.from(document.querySelectorAll('a.sub_open[kj]')).find(e=>e.getAttribute('kj')===key);
+  if(!a)throw new Error('首页没有找到课程入口。');a.click();return true;
+}
+export function clickVideoUnit(id,allowExpired=false) {
+  const wanted=String(id);
+  const matches=Array.from(document.querySelectorAll('button.online_contents_wrap')).filter(b=>{
+    const m=(b.getAttribute('onclick')||'').match(/learningGo\(\s*'?([0-9]+)'?\s*\)/);
+    return m&&m[1]===wanted;
+  });
+  if(!matches.length)throw new Error('未找到指定的视频单元。');
+  const target=matches.find(b=>b.getClientRects&&b.getClientRects().length)||matches[0];
+  if(allowExpired)kyArmConfirm(text=>text.includes('출석인정기간이 지나')&&text.includes('그래도 학습'));
+  target.click();return true;
+}
+// Accept only the normal, known save-and-exit prompt. All authentication and
+// other-device dialogs remain unchanged. Called in MAIN world for this click.
+export function saveAndExit() {
+  const candidates=Array.from(document.querySelectorAll('button,a,input[type="button"]')).filter(e=>/exitLearning\s*\(\s*\)/.test(e.getAttribute('onclick')||''));
+  const target=candidates.find(e=>e.getClientRects&&e.getClientRects().length)||candidates[0];
+  kyArmConfirm(text=>text.includes('학습시간이 출석인정시간보다 적습니다')&&text.includes('나가시겠습니까'));
+  if(target){target.click();return true;}
+  // 选择器失效时退回调用平台自己的退出函数，避免整个队列停在这一步。
+  const page=pageWindowRef();
+  if(typeof page.exitLearning==='function'){page.exitLearning();return true;}
+  throw new Error('未找到平台出勤／结束按钮。');
+}
+export function installPlaybackController(config) {
+  if(globalThis.__kyQueueController?.token===config.token)return {installed:true};
+  globalThis.__kyQueueController?.stop();
+  let timer,video,stopped=false,lastTime=-1,lastMove=Date.now(),lastSentAt=0,rateWrites=0,ready=false,busy=false,loadRetries=0,stallNudges=0,stallRetries=0,loadStarted=config.startedAt,reloadingDocument=null;
+  const idleLimit=()=>(typeof document!=='undefined'&&document.visibilityState==='hidden')?90000:45000;
+  const send=(type,extra={})=>chrome.runtime.sendMessage({type,token:config.token,unitId:config.unitId,...extra}).catch(()=>{});
+  const onProgress=()=>{
+    if(stopped||!video)return;
+    const now=Date.now(),t=video.currentTime;
+    if(Number.isFinite(t)&&t>lastTime+.05){lastTime=t;lastMove=now;}
+    if(now-lastSentAt>5000){lastSentAt=now;send('MEDIA_TICK',{actualRate:video.playbackRate,mediaTime:video.currentTime,duration:video.duration,paused:video.paused});}
+  };
+  const unhook=target=>{if(target){target.removeEventListener('ended',ended);target.removeEventListener('error',mediaError);target.removeEventListener('timeupdate',onProgress);target.removeEventListener('loadedmetadata',resetPosition);target.pause();}};
+  const cleanup=()=>{stopped=true;clearInterval(timer);unhook(video);};
+  const resetPosition=()=>{if(!stopped&&Number.isFinite(video.duration)&&(config.replay||video.ended||video.currentTime>=video.duration-.25))video.currentTime=0;};
+  const recover=(kind='load')=>{
+    const frame=document.querySelector('#contentViewer');
+    if(kind==='stall'?stallRetries>=1:loadRetries>=2)return false;
+    if(!frame?.contentWindow)return false;
+    if(kind==='stall')stallRetries++;else loadRetries++;
+    unhook(video);video=null;ready=false;rateWrites=0;lastTime=-1;lastSentAt=0;loadStarted=lastMove=Date.now();
+    // Reload only the same platform-owned media iframe. Load failures get a
+    // second chance before the queue gives up; failed loads never count as ended.
+    try{reloadingDocument=frame.contentDocument;frame.contentWindow.location.reload();}catch{return false;}
+    send('MEDIA_RETRY',{message:kind==='stall'?'媒体停滞，正在重新加载原播放器一次。':'媒体加载失败，正在重新加载原播放器重试。'});
+    return true;
+  };
+  const nudge=()=>{
+    if(!video||stopped||stallNudges>=1)return false;
+    stallNudges++;lastMove=Date.now();lastTime=video.currentTime;lastSentAt=0;
+    send('MEDIA_RETRY',{message:'媒体 45 秒没有推进，正在先重试播放。'});
+    try{
+      const playing=video;
+      Promise.resolve(playing.play()).catch(error=>failed(error,playing));
+      if(playing.paused){const button=playing.ownerDocument?.querySelector('#test_player .vjs-play-control');if(button)button.click();}
+    }catch(error){failed(error,video);}
+    return true;
+  };
+  const failed=(error,source)=>{
+    if(stopped||(source&&source!==video))return;
+    if(error.name==='NotAllowedError'){send('MEDIA_ERROR',{message:'浏览器阻止自动播放，请手动开始后重新运行。',fatal:true});cleanup();return;}
+    if(error.mediaStall&&nudge())return;
+    if(error.name==='NotSupportedError'||error.mediaLoad||error.mediaStall){if(recover(error.mediaStall?'stall':'load'))return;}
+    send('MEDIA_ERROR',{message:error.message});cleanup();
+  };
+  const ended=()=>{if(stopped)return;send('MEDIA_ENDED',{actualRate:video.playbackRate,mediaTime:video.currentTime,duration:video.duration});cleanup();};
+  const mediaError=event=>{failed(Object.assign(new Error('播放器报告媒体错误；重试后仍无法加载。'),{mediaLoad:true}),event?.target);};
+  const locate=doc=>{
+    // Navigation is asynchronous: the failed old document can remain attached
+    // for several ticks. Wait for its replacement before judging the retry.
+    if(doc===reloadingDocument)return null;
+    const player=doc.querySelector('#test_player');
+    if(player){
+      if(player.classList.contains('vjs-error'))throw Object.assign(new Error('原播放器报告媒体加载错误；重试后仍无法加载。'),{mediaLoad:true});
+      const media=player.querySelector('video.vjs-tech');
+      if(!player.classList.contains('vjs-controls-enabled')||!media?.isConnected)return null;
+      return media;
+    }
+    const all=Array.from(doc.querySelectorAll('video')).filter(v=>v.isConnected);
+    if(all.length===1)return all[0];if(all.length>1)throw new Error('播放器存在多个媒体元素。');
+    const frame=doc.querySelector('#contentViewer');
+    if(frame){let inner;try{inner=frame.contentDocument;}catch{throw new Error('播放器跨域，当前权限无法控制。');}if(inner)return locate(inner);}
+    return null;
+  };
+  const tick=async()=>{
+    if(stopped||busy)return;busy=true;
+    try{
+      if(video&&!video.isConnected){unhook(video);video=null;ready=false;rateWrites=0;lastTime=-1;lastSentAt=0;lastMove=Date.now();}
+      if(!video){video=locate(document);if(!video){if(Date.now()-loadStarted>idleLimit())throw Object.assign(new Error('45 秒内未加载媒体。'),{mediaLoad:true});return;}video.addEventListener('ended',ended);video.addEventListener('error',mediaError);video.addEventListener('timeupdate',onProgress);}
+      if(video.error)throw Object.assign(new Error('视频源加载失败；重试后仍无法加载。'),{mediaLoad:true});
+      if(!ready){
+        video.muted=true;video.defaultPlaybackRate=config.rate;video.playbackRate=config.rate;rateWrites++;
+        if(video.readyState>=1)resetPosition();else video.addEventListener('loadedmetadata',resetPosition,{once:true});
+        ready=true;lastMove=Date.now();
+        // preload is only a browser hint. Even preload=auto can remain at
+        // HAVE_NOTHING until play(); Video.js initialization is checked above.
+        // Do not await a stuck promise: later ticks still enforce the timeout.
+        const playing=video;Promise.resolve(playing.play()).catch(error=>failed(error,playing));
+      }
+      if(!video||stopped)return;
+      if(video.readyState<1){if(Date.now()-loadStarted>idleLimit())throw Object.assign(new Error('视频元数据加载超时。'),{mediaLoad:true});return;}
+      if(stopped)return;
+      if(video.playbackRate!==config.rate){
+        if(rateWrites>=2){
+          // 平台拒绝期望倍速时不再把整个队列停掉：采纳平台速度继续播放，
+          // 完成课程优先；界面会显示实际速度。
+          const platformRate=video.playbackRate;
+          config.rate=Number.isFinite(platformRate)&&platformRate>0?platformRate:config.rate;
+          rateWrites=0;
+          send('MEDIA_RETRY',{message:'平台重置了播放速度，已按实际速度 '+config.rate+'× 继续，优先完成课程。'});
+        }else{video.playbackRate=config.rate;rateWrites++;}
+      }
+      if(video.currentTime>lastTime+.05){lastTime=video.currentTime;lastMove=Date.now();}
+      if(video.ended){ended();return;}
+      if(Date.now()-lastMove>idleLimit())throw Object.assign(new Error('媒体 45 秒没有推进。'),{mediaStall:true});
+      lastSentAt=Date.now();send('MEDIA_TICK',{actualRate:video.playbackRate,mediaTime:video.currentTime,duration:video.duration,paused:video.paused});
+    }catch(error){failed(error);}
+    finally{busy=false;}
+  };
+  globalThis.__kyQueueController={token:config.token,stop:cleanup};timer=setInterval(tick,2000);tick();return {installed:true};
+}
