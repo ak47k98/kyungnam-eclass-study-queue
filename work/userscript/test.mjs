@@ -8,7 +8,7 @@ const file=new URL('../../outputs/kyungnam-study-queue.user.js',import.meta.url)
 const bundle=readFileSync(file,'utf8');
 const testBundle=bundle.replace(/kyBoot\(\);\s*\}\)\(\);\s*$/,
   `globalThis.testApi={start:kyStart,advance:kyAdvance,media:kyMedia,stop:kyStop,watchdog:kyParentWatchdog,
-    lang:{set:kySetLang,loc:kyLoc,t:kyT},ui:KY_UI,
+    lessonGroups:kyLessonGroups,lang:{set:kySetLang,loc:kyLoc,t:kyT},ui:KY_UI,
     poll:()=>{const s=kyLoad();return kyPollAttendance(s,s.run,true);},parseUnit:kyParseUnitFragment,
     commit:kySave,reset:kyForceReset,setup(p){readLmsPage=()=>p;clickCourseCard=(key)=>testCommands.push(['course',key]);clickVideoUnit=(id,expired)=>testCommands.push(['unit',id,expired]);saveAndExit=()=>testCommands.push(['save']);installPlaybackController=c=>{globalThis.__kyQueueController={token:c.token,stop(){}};testCommands.push(['player',c]);};kyMountPanel=()=>{};},courseClick:fn=>{clickCourseCard=fn;},boot:kyBoot};\n})();`);
 if(testBundle===bundle)throw new Error('Could not instrument userscript for isolated tests');
@@ -521,4 +521,59 @@ test('attendance fallback uses the platform daemon status',async()=>{
   await flush();await worker.api.poll();
   assert.equal(h.state.run.attendance.fallback,true);
   assert.equal(h.commands.filter(x=>x[0]==='save').length,1);
+});
+
+function playingFixture(){
+  const h=createHarness(),parent=h.page(course(),origin+'/ilos/cls/st/submain/submain_form.acl');
+  parent.api.start();
+  const tab={};h.page(course(),h.opened[0].url,tab).boot();h.page(detail(0),lesson.url,tab).boot();
+  const snapshot={kind:'player',courseKey:key};
+  const worker=h.page(snapshot,origin+'/ilos/cls/st/online/online_learning_form.acl',tab);
+  worker.boot();
+  return {h,parent,worker,snapshot,tab,saves:()=>h.commands.filter(x=>x[0]==='save').length};
+}
+test('stop refuses a changed course before using the exit button',()=>{
+  const {h,parent,worker,snapshot,saves}=playingFixture();
+  snapshot.courseKey='N0000B12345';parent.api.stop();worker.api.advance();
+  assert.equal(saves(),0);assert.equal(h.state.run.status,'error');
+});
+test('stop retries are spaced and capped at three',()=>{
+  const {h,parent,worker,saves}=playingFixture();
+  parent.api.stop();worker.api.advance();worker.api.advance();assert.equal(saves(),1);
+  for(let i=0;i<5;i++){h.state.run.exitClickAt=Date.now()-16000;worker.api.advance();}
+  assert.equal(saves(),4);
+});
+test('stop does not double click a pending exit and rechecks scope before retry',()=>{
+  const {h,parent,worker,snapshot,saves}=playingFixture();
+  Object.assign(h.state.run,{phase:'verify',needsSaveRefresh:true,exitClickAt:Date.now()});
+  parent.api.stop();worker.api.advance();assert.equal(saves(),0);
+  h.state.run.exitClickAt-=16000;snapshot.courseKey='N0000B12345';worker.api.advance();
+  assert.equal(saves(),0);assert.equal(h.state.run.status,'error');
+});
+test('unknown fallback values cannot trigger an exit',async()=>{
+  const {h,worker,saves}=playingFixture();
+  worker.window.__kyAttDaemon={data2:{his_no:'x'},check:()=> 'unknown'};
+  worker.context.__kyAttendanceReader=()=>{throw new Error('offline');};
+  await worker.api.poll();await worker.api.poll();
+  assert.equal(saves(),0);assert.equal(h.state.run.attendanceReadyCount,0);
+  assert.equal(h.state.run.attendanceErrors,2);
+});
+test('a new unit does not inherit media readings',()=>{
+  const h=createHarness();h.page(course(),origin+'/ilos/cls/st/submain/submain_form.acl').api.start();
+  const tab={};h.page(course(),h.opened[0].url,tab).boot();
+  Object.assign(h.state.run,{mediaTime:120,mediaDuration:300,actualRate:2,lastMediaTick:123});
+  h.page(detail(0),lesson.url,tab).boot();
+  for(const field of ['mediaTime','mediaDuration','actualRate','lastMediaTick'])assert.equal(h.state.run[field],null);
+});
+test('all unfinished rows appear exactly once, including unavailable and expired',()=>{
+  const {api}=createHarness().page(course(),origin);
+  const groups=api.lessonGroups([lesson,{...lesson,id:'2',available:false},{...lesson,id:'3',available:false,expired:true},{...lesson,id:'4',videoCompletion:'complete'}]);
+  assert.equal(groups.queue.length,1);assert.equal(groups.displayed.length,3);
+  assert.equal(groups.expired.length,1);assert.equal(groups.unavailable.length,1);
+});
+test('language changes reach an already open tab',()=>{
+  const p=createHarness().page(course(),origin);const listeners=new Map();
+  p.context.GM_addValueChangeListener=(key,fn)=>listeners.set(key,fn);p.boot();
+  listeners.get('kyungnam-queue-settings')('',{}, {lang:'en'},true);
+  assert.equal(p.api.lang.t('brand'),'Learning Queue');
 });

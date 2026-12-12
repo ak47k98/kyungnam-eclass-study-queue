@@ -25,6 +25,7 @@ function kyCloseWorker(){globalThis.__kyQueueController?.stop();if(kyOwn(kyLoad(
 function kyFail(state,error){state.run.status='error';kyLog(state.run,error.message||String(error));kySave(state);kyCloseWorker();}
 function kyNavigate(state,url,phase){state.run.phase=phase;state.run.changedAt=Date.now();kySave(state);location.assign(url);}
 function kyResetAttendance(r){
+  r.mediaTime=null;r.mediaDuration=null;r.lastMediaTick=null;r.actualRate=null;
   r.attendance=null;r.attendanceReadyCount=0;r.attendanceLastCheckAt=0;r.attendanceWaitStartedAt=0;
   r.attendanceWaitBudgetMs=0;r.attendanceLastLoggedValue=null;
   r.attendanceLastProgressValue=null;r.attendanceLastProgressAt=0;r.attendanceErrors=0;r.attendanceExitStarted=false;r.mediaEnded=false;
@@ -84,8 +85,8 @@ function kyReadAttendanceFallback(){
     const ad=typeof unsafeWindow!=='undefined'?unsafeWindow.__kyAttDaemon:null;
     if(!ad||!ad.data2||!ad.data2.his_no)return null;
     const status=ad.check();
-    if(status===undefined||status===null||status==='')return null;
-    return {id:null,title:'',percent:null,studiedSeconds:null,requiredSeconds:null,ready:String(status)!=='1',status:String(status),fallback:true};
+    if(![0,1,'0','1'].includes(status))return null;
+    return {id:null,title:'',percent:null,studiedSeconds:null,requiredSeconds:null,ready:String(status)==='0',status:String(status),fallback:true};
   }catch(e){return null;}
 }
 function kyInstallAttendanceHook(){
@@ -111,8 +112,14 @@ function kyAttendanceBudgetMs(r,unit){
   const budget=remaining===null?KY_ATT_FALLBACK_MS:remaining*1000+10*60*1000;
   return Math.min(KY_ATT_CAP_MS,Math.max(KY_ATT_MIN_MS,budget));
 }
+function kyAssertPlayer(r){
+  const page=readLmsPage();
+  assertCourseScope(page.courseKey,r);
+  if(page.kind!=='player'||page.courseKey!==r.courseKey)throw new Error('课程身份发生变化，未操作其他课程。');
+}
 function kyExitForVerify(state,r,message){
   if(!r||r.status!=='running'||r.attendanceExitStarted||!kyOwn(r))return;
+  try{kyAssertPlayer(r);}catch(e){kyFail(state,e);return;}
   r.attendanceExitStarted=true;r.phase='verify';r.needsSaveRefresh=true;r.changedAt=Date.now();
   r.exitClickAttempts=0;r.exitClickAt=Date.now();
   kyLog(r,message);kySave(state);
@@ -135,7 +142,7 @@ async function kyPollAttendance(state,r,force=false){
     let unit=null,error=null;
     try{unit=await kyReadAttendance(r);}catch(e){error=e;}
     const s=kyLoad(),rr=s.run;
-    if(!rr||rr.token!==r.token||!kyOwn(rr)||rr.unitId!==r.unitId||!['playing','attendance-wait'].includes(rr.phase))return;
+    if(!rr||rr.status!=='running'||kyStopRequested(rr)||rr.token!==r.token||!kyOwn(rr)||rr.unitId!==r.unitId||!['playing','attendance-wait'].includes(rr.phase))return;
     if(error||!unit){
       rr.attendanceErrors=(rr.attendanceErrors||0)+1;
       const fb=kyReadAttendanceFallback();
@@ -231,7 +238,22 @@ function kyAdvance(){
     }
     if(r.status==='stopping'){
       globalThis.__kyQueueController?.stop();
-      if(location.pathname.endsWith('/online_learning_form.acl')){if(r.phase!=='stopping-save'){r.phase='stopping-save';r.needsSaveRefresh=true;kySave(state);saveAndExit();}return;}
+      if(location.pathname.endsWith('/online_learning_form.acl')){
+        kyAssertPlayer(r);
+        if(r.phase!=='stopping-save'){
+          // A normal exit may already be in flight when Stop is pressed.
+          if(!r.needsSaveRefresh){r.exitClickAt=0;r.exitClickAttempts=0;}
+          r.phase='stopping-save';r.needsSaveRefresh=true;
+        }
+        if(r.exitClickAt){
+          if(now-r.exitClickAt<15000||(r.exitClickAttempts||0)>=3){kySave(state);return;}
+          r.exitClickAttempts=(r.exitClickAttempts||0)+1;
+          kyLog(r,'保存后页面未跳转，重试结束按钮（'+r.exitClickAttempts+'/3）。');
+        }
+        r.exitClickAt=now;r.lastAlive=now;kySave(state);
+        try{saveAndExit();}catch(e){kyLog(r,'结束按钮仍不可用：'+kyLoc(e.message));kySave(state);}
+        return;
+      }
       if(r.phase==='stopping-save'){
         let saved;
         try{saved=readLmsPage();}
@@ -478,6 +500,7 @@ function kyBoot(){
     if(token&&s.run?.token===token&&(!s.run.ownerId||s.run.ownerId===kyTab.kyQueueId)){kyTab.kyQueueToken=token;s.run.ownerId=kyTab.kyQueueId;GM_saveTab(kyTab);kySave(s);}
     kySetLang(kyPrefs().lang);
     kyMountPanel();GM_registerMenuCommand(kyT('menu.open'),()=>kyPanelOpen(true));
+    GM_addValueChangeListener('kyungnam-queue-settings',(_key,_old,prefs)=>{kySetLang(prefs?.lang);kyRender();});
     GM_addValueChangeListener(KY_STOP,()=>{if(kyOwn(kyLoad().run))kyAdvance();});
     GM_addValueChangeListener(KY_STORE,()=>{kyRender();if(kyLoad().run?.status==='stopping'&&kyOwn(kyLoad().run))kyAdvance();});
     setInterval(kyAdvance,2000);setInterval(kyParentWatchdog,5000);kyAdvance();

@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         庆南 e-Class 学习队列
 // @namespace    local.kyungnam.studyqueue
-// @version      0.3.18
+// @version      0.3.19
 // @description  仅播放未完成视频；当前/全局课程切换；界面支持中文/English/한국어；异常时尽量保存并继续，倍速不保证缩短平台认可时长。
 // @match        https://cyber.kyungnam.ac.kr/ilos/*
 // @run-at       document-end
@@ -334,7 +334,7 @@ function installPlaybackController(config) {
 }
 
 
-const KY_VERSION="0.3.18";
+const KY_VERSION="0.3.19";
 
 const KY_HTML="\n  <aside class=\"sidebar\"><a class=\"brand\" href=\"dashboard.html\"><span class=\"brand-icon\">e</span><span data-ky=\"brand\">学习队列</span></a><span class=\"university\">KYUNGNAM UNIVERSITY</span><nav><button type=\"button\" class=\"nav-active\" id=\"nav-queue\" aria-pressed=\"true\"><span class=\"nav-icon\">▤</span><span data-ky=\"nav\">课程与队列</span></button><button type=\"button\" id=\"nav-help\" aria-pressed=\"false\"><span class=\"nav-icon\">?</span><span data-ky=\"nav.help\">使用说明</span></button></nav><div class=\"sidebar-footer\"><span class=\"dot\"></span><span id=\"sidebar-footer-text\" data-ky=\"sidebar.normal\">正式模式 · 按所选范围运行</span></div></aside>\n  <main>\n    <div id=\"view-queue\">\n    <header><div><p class=\"eyebrow\">E-CLASS / LEARNING QUEUE</p><h1 data-ky=\"hero.title\">把未完成的课时，排清楚。</h1><p class=\"subtitle\" data-ky=\"hero.subtitle\">依据平台的视频完成勾筛选，已完成的课时自动跳过。</p></div><span class=\"chip\" id=\"source\">待连接</span></header>\n    <div class=\"notice\" role=\"status\" id=\"message\">自动跳过过期课时，默认静音连续播放其余未完成视频。完整播放与保存仍待核实，倍速不能保证缩短平台认可时间。</div>\n    <section class=\"connection\"><span data-ky=\"connection.note\">在原课程页面读取；运行时新建一个油猴工作窗口。</span><div class=\"lang-switch\" role=\"group\" aria-label=\"语言\"><button type=\"button\" id=\"lang-zh\">中文</button><button type=\"button\" id=\"lang-en\">English</button><button type=\"button\" id=\"lang-ko\">한국어</button></div></section>\n    <section class=\"controls\" aria-label=\"运行设置\">\n      <div><span class=\"label\" data-ky=\"scope.label\">运行范围</span><div class=\"segments\" role=\"group\" aria-label=\"运行范围\"><button class=\"selected\" id=\"current\" aria-pressed=\"true\" data-ky=\"scope.current\">仅当前课程</button><button id=\"global\" aria-pressed=\"false\" data-ky=\"scope.global\">全局课程</button></div><p id=\"scope-note\">正式范围：当前课程。</p></div>\n      <div class=\"rate\"><div class=\"label\"><label for=\"rate\" data-ky=\"rate.label\">期望播放速度</label><output id=\"rate-label\" for=\"rate\" aria-label=\"已选择的期望倍速\">1×</output></div><input type=\"range\" id=\"rate\" min=\"1\" max=\"16\" step=\"1\" value=\"1\"><span class=\"rate-ticks\"><span>1×</span><span>8×</span><span>16×</span></span></div>\n      <div class=\"actions\"><button id=\"scan\" class=\"secondary\" data-ky=\"action.scan\">读取所选范围</button><button id=\"start\" disabled class=\"primary\" data-ky=\"action.start\">开始队列</button><button id=\"stop\" disabled class=\"secondary\" data-ky=\"action.stop\">停止并保存</button><button id=\"reset\" disabled class=\"secondary\" data-ky=\"action.reset\">强制重置</button></div>\n    </section>\n    <section class=\"stats\" aria-label=\"课程概况\"><div><span data-ky=\"stats.total\">视频课时</span><strong id=\"total\">—</strong></div><div><span data-ky=\"stats.completed\">已完成</span><strong id=\"completed\">—</strong></div><div><span data-ky=\"stats.pending\">待完成</span><strong id=\"pending\">—</strong></div><div><span data-ky=\"stats.actual\">实际播放速度</span><strong id=\"actual-rate\" class=\"unverified\">尚未播放</strong></div></section>\n    <section id=\"catalog\" class=\"catalog\" aria-label=\"课程完成概况\"></section>\n    <section class=\"course-panel\"><div class=\"course-heading\"><div><span id=\"course-badge\" class=\"chip subtle\">—</span><h2 id=\"course-title\">等待读取课程</h2><p data-ky=\"course.standard\">完成标准：视频列表的完成勾</p></div><span id=\"queue-count\" class=\"queue-count\"></span></div><div id=\"lessons\" aria-live=\"polite\"></div><div id=\"empty\" hidden data-ky=\"course.empty\">该课程没有可播放的未完成课时。请核对未开放或未知状态。</div></section>\n    <section class=\"run-panel\"><h2 data-ky=\"run.title\">运行记录</h2><p id=\"run-status\">未运行</p><ol id=\"run-log\"></ol></section>\n    <footer data-ky=\"footer\">1–16× 为期望媒体速度，尚未实测高倍速。平台要求足额学习时长，必要时会真实重复播放；每次保存后核对平台进度。媒体未加载、登录验证或保存异常时停止。请勿在队列运行期间切换其他 LMS 课程。</footer>\n    </div>\n    <div id=\"view-help\" hidden>\n      <header><div><p class=\"eyebrow\" data-ky=\"help.eyebrow\">E-CLASS / 使用说明</p><h1 data-ky=\"help.title\">使用说明</h1><p class=\"subtitle\" data-ky=\"help.subtitle\">第一次使用也能照着做。按顺序完成下面的步骤即可。</p></div><span class=\"chip\" data-ky=\"help.level\">零基础可用</span></header>\n      <article class=\"help\">\n        <div class=\"help-tip\" data-ky=\"help.tip\">运行期间请不要关闭这个管理页面，也不要切换其他 LMS 课程。</div>\n        <section><h2 data-ky=\"help.what.title\">这个工具是做什么的？</h2><p data-ky=\"help.what.body\">它会自动播放课程里还没完成的视频，并在平台允许时保存进度。它不会替你答题，也不会伪造完成；是否完成只看平台视频列表里的勾。</p></section>\n        <section><h2 data-ky=\"help.prep.title\">开始前准备</h2><ol><li data-ky=\"help.prep.1\">一台能上网的电脑，使用 Edge 或 Chrome 浏览器。</li><li data-ky=\"help.prep.2\">在浏览器里安装 Tampermonkey（油猴）扩展。</li><li data-ky=\"help.prep.3\">安装本项目的脚本，并确认它在油猴里已启用。</li><li data-ky=\"help.prep.4\">打开庆南 e-Class，登录自己的账号。</li></ol></section>\n        <section><h2 data-ky=\"help.step1.title\">第 1 步：打开课程</h2><p data-ky=\"help.step1.body\">进入要学习的课程，停在能看到视频课时列表的页面。</p></section>\n        <section><h2 data-ky=\"help.step2.title\">第 2 步：打开学习队列</h2><p data-ky=\"help.step2.body\">页面右下角有一个“学习队列”按钮，点它打开面板。也可以在 Tampermonkey 菜单里打开。</p></section>\n        <section><h2 data-ky=\"help.step3.title\">第 3 步：选择范围</h2><p data-ky=\"help.step3.body\">“仅当前课程”只处理当前这门课；“全局课程”会从门户首页逐门处理所有正规科目。第一次建议先用当前课程。</p></section>\n        <section><h2 data-ky=\"help.step4.title\">第 4 步：读取课程</h2><p data-ky=\"help.step4.body\">点“读取所选范围”。面板会列出未完成的视频课时，已完成的会自动跳过。</p></section>\n        <section><h2 data-ky=\"help.step5.title\">第 5 步：开始播放</h2><p data-ky=\"help.step5.body\">播放速度先保持 1×，点“开始队列”。脚本会新开一个工作窗口自动播放，原来的面板页要一直开着。</p></section>\n        <section><h2 data-ky=\"help.step6.title\">第 6 步：等待完成</h2><p data-ky=\"help.step6.body\">脚本会自动播放、保存并核对平台进度。不要关闭管理面板，不要切换到别的 LMS 课程；这段时间可以做别的事。</p></section>\n        <section><h2 data-ky=\"help.step7.title\">第 7 步：结束与停止</h2><p data-ky=\"help.step7.body\">想提前结束时，点“停止并保存”，等它完成保存和核对。队列跑完会自动停止。</p></section>\n        <section><h2 data-ky=\"help.faq.title\">常见问题</h2><dl class=\"help-faq\"><dt data-ky=\"help.faq.q1\">视频没有加载出来，还会计时吗？</dt><dd data-ky=\"help.faq.a1\">会。平台按页面在线的时长计算，保持播放页打开即可。</dd><dt data-ky=\"help.faq.q2\">可以关掉电脑去睡觉吗？</dt><dd data-ky=\"help.faq.a2\">不要关机，也不要关闭浏览器和工作窗口；可以让屏幕变暗。</dd><dt data-ky=\"help.faq.q3\">为什么显示“部分未完成”？</dt><dd data-ky=\"help.faq.a3\">可能有课时已过期、还没开放，或平台还没有更新完成勾。运行记录里会写明原因。</dd><dt data-ky=\"help.faq.q4\">能从门户首页开始吗？</dt><dd data-ky=\"help.faq.a4\">可以。把范围切到“全局课程”，从门户首页开始即可。</dd><dt data-ky=\"help.faq.q5\">会不会改我的成绩？</dt><dd data-ky=\"help.faq.a5\">不会。脚本只播放视频、点击平台自己的保存按钮，不写成绩接口。</dd><dt data-ky=\"help.faq.q6\">卡住了怎么办？</dt><dd data-ky=\"help.faq.a6\">点“停止并保存”，等提示完成后刷新页面再试。不要同时开多个队列。</dd></dl></section>\n        <section><h2 data-ky=\"help.notes.title\">请记住</h2><ul><li data-ky=\"help.notes.1\">只在自己的账号上使用。</li><li data-ky=\"help.notes.2\">倍速只改变视频播放速度，平台是否认可足额时长由平台决定。</li><li data-ky=\"help.notes.3\">运行期间不要切换其他 LMS 课程，也不要关闭管理页。</li><li data-ky=\"help.notes.4\">完成与否以平台视频列表的完成勾为准。</li></ul></section>\n      </article>\n    </div>\n  </main>";
 
@@ -370,6 +370,7 @@ const KY_UI={
     'status.playing':'正在播放 {time} / {duration}',
     'catalog.unfinished':'{n} 节未完成','catalog.unscanned':'未扫描',
     'course.waiting':'等待读取范围内课程',
+    'queue.unavailable':' · {n} 节暂未开放','badge.unavailable':'暂未开放',
     'queue.count':'{n} 节可加入队列','queue.expired':' · {n} 节过期已跳过',
     week:'第 {n} 周','week.unknown':'周次未知',
     'badge.expired':'已过期 · 自动跳过','badge.attended':'已出勤 · 视频未完成',
@@ -430,6 +431,7 @@ const KY_UI={
     'status.playing':'Playing {time} / {duration}',
     'catalog.unfinished':'{n} unfinished','catalog.unscanned':'Not scanned',
     'course.waiting':'Waiting for courses in scope',
+    'queue.unavailable':' · {n} unavailable','badge.unavailable':'Unavailable',
     'queue.count':'{n} in queue','queue.expired':' · {n} expired skipped',
     week:'Week {n}','week.unknown':'Week unknown',
     'badge.expired':'Expired · skipped','badge.attended':'Attended · video unfinished',
@@ -490,6 +492,7 @@ const KY_UI={
     'status.playing':'재생 중 {time} / {duration}',
     'catalog.unfinished':'{n}개 미완료','catalog.unscanned':'미스캔',
     'course.waiting':'범위 내 강좌를 기다리는 중',
+    'queue.unavailable':' · 미개방 {n}개','badge.unavailable':'미개방',
     'queue.count':'{n}개 차시 대기열 추가 가능','queue.expired':' · 만료 {n}개 건너뜀',
     week:'{n}주차','week.unknown':'주차 미상',
     'badge.expired':'만료 · 자동 건너뜀','badge.attended':'출석 인정 · 동영상 미완료',
@@ -684,6 +687,7 @@ function kyCloseWorker(){globalThis.__kyQueueController?.stop();if(kyOwn(kyLoad(
 function kyFail(state,error){state.run.status='error';kyLog(state.run,error.message||String(error));kySave(state);kyCloseWorker();}
 function kyNavigate(state,url,phase){state.run.phase=phase;state.run.changedAt=Date.now();kySave(state);location.assign(url);}
 function kyResetAttendance(r){
+  r.mediaTime=null;r.mediaDuration=null;r.lastMediaTick=null;r.actualRate=null;
   r.attendance=null;r.attendanceReadyCount=0;r.attendanceLastCheckAt=0;r.attendanceWaitStartedAt=0;
   r.attendanceWaitBudgetMs=0;r.attendanceLastLoggedValue=null;
   r.attendanceLastProgressValue=null;r.attendanceLastProgressAt=0;r.attendanceErrors=0;r.attendanceExitStarted=false;r.mediaEnded=false;
@@ -743,8 +747,8 @@ function kyReadAttendanceFallback(){
     const ad=typeof unsafeWindow!=='undefined'?unsafeWindow.__kyAttDaemon:null;
     if(!ad||!ad.data2||!ad.data2.his_no)return null;
     const status=ad.check();
-    if(status===undefined||status===null||status==='')return null;
-    return {id:null,title:'',percent:null,studiedSeconds:null,requiredSeconds:null,ready:String(status)!=='1',status:String(status),fallback:true};
+    if(![0,1,'0','1'].includes(status))return null;
+    return {id:null,title:'',percent:null,studiedSeconds:null,requiredSeconds:null,ready:String(status)==='0',status:String(status),fallback:true};
   }catch(e){return null;}
 }
 function kyInstallAttendanceHook(){
@@ -770,8 +774,14 @@ function kyAttendanceBudgetMs(r,unit){
   const budget=remaining===null?KY_ATT_FALLBACK_MS:remaining*1000+10*60*1000;
   return Math.min(KY_ATT_CAP_MS,Math.max(KY_ATT_MIN_MS,budget));
 }
+function kyAssertPlayer(r){
+  const page=readLmsPage();
+  assertCourseScope(page.courseKey,r);
+  if(page.kind!=='player'||page.courseKey!==r.courseKey)throw new Error('课程身份发生变化，未操作其他课程。');
+}
 function kyExitForVerify(state,r,message){
   if(!r||r.status!=='running'||r.attendanceExitStarted||!kyOwn(r))return;
+  try{kyAssertPlayer(r);}catch(e){kyFail(state,e);return;}
   r.attendanceExitStarted=true;r.phase='verify';r.needsSaveRefresh=true;r.changedAt=Date.now();
   r.exitClickAttempts=0;r.exitClickAt=Date.now();
   kyLog(r,message);kySave(state);
@@ -794,7 +804,7 @@ async function kyPollAttendance(state,r,force=false){
     let unit=null,error=null;
     try{unit=await kyReadAttendance(r);}catch(e){error=e;}
     const s=kyLoad(),rr=s.run;
-    if(!rr||rr.token!==r.token||!kyOwn(rr)||rr.unitId!==r.unitId||!['playing','attendance-wait'].includes(rr.phase))return;
+    if(!rr||rr.status!=='running'||kyStopRequested(rr)||rr.token!==r.token||!kyOwn(rr)||rr.unitId!==r.unitId||!['playing','attendance-wait'].includes(rr.phase))return;
     if(error||!unit){
       rr.attendanceErrors=(rr.attendanceErrors||0)+1;
       const fb=kyReadAttendanceFallback();
@@ -890,7 +900,22 @@ function kyAdvance(){
     }
     if(r.status==='stopping'){
       globalThis.__kyQueueController?.stop();
-      if(location.pathname.endsWith('/online_learning_form.acl')){if(r.phase!=='stopping-save'){r.phase='stopping-save';r.needsSaveRefresh=true;kySave(state);saveAndExit();}return;}
+      if(location.pathname.endsWith('/online_learning_form.acl')){
+        kyAssertPlayer(r);
+        if(r.phase!=='stopping-save'){
+          // A normal exit may already be in flight when Stop is pressed.
+          if(!r.needsSaveRefresh){r.exitClickAt=0;r.exitClickAttempts=0;}
+          r.phase='stopping-save';r.needsSaveRefresh=true;
+        }
+        if(r.exitClickAt){
+          if(now-r.exitClickAt<15000||(r.exitClickAttempts||0)>=3){kySave(state);return;}
+          r.exitClickAttempts=(r.exitClickAttempts||0)+1;
+          kyLog(r,'保存后页面未跳转，重试结束按钮（'+r.exitClickAttempts+'/3）。');
+        }
+        r.exitClickAt=now;r.lastAlive=now;kySave(state);
+        try{saveAndExit();}catch(e){kyLog(r,'结束按钮仍不可用：'+kyLoc(e.message));kySave(state);}
+        return;
+      }
       if(r.phase==='stopping-save'){
         let saved;
         try{saved=readLmsPage();}
@@ -1137,6 +1162,7 @@ function kyBoot(){
     if(token&&s.run?.token===token&&(!s.run.ownerId||s.run.ownerId===kyTab.kyQueueId)){kyTab.kyQueueToken=token;s.run.ownerId=kyTab.kyQueueId;GM_saveTab(kyTab);kySave(s);}
     kySetLang(kyPrefs().lang);
     kyMountPanel();GM_registerMenuCommand(kyT('menu.open'),()=>kyPanelOpen(true));
+    GM_addValueChangeListener('kyungnam-queue-settings',(_key,_old,prefs)=>{kySetLang(prefs?.lang);kyRender();});
     GM_addValueChangeListener(KY_STOP,()=>{if(kyOwn(kyLoad().run))kyAdvance();});
     GM_addValueChangeListener(KY_STORE,()=>{kyRender();if(kyLoad().run?.status==='stopping'&&kyOwn(kyLoad().run))kyAdvance();});
     setInterval(kyAdvance,2000);setInterval(kyParentWatchdog,5000);kyAdvance();
@@ -1144,6 +1170,13 @@ function kyBoot(){
 }
 
 
+function kyLessonGroups(lessons){
+  const unfinished=lessons.filter(l=>l.videoCompletion==='incomplete');
+  const queue=unfinished.filter(l=>!l.expired&&l.available===true);
+  const expired=unfinished.filter(l=>l.expired);
+  const unavailable=unfinished.filter(l=>!l.expired&&l.available!==true);
+  return {queue,expired,unavailable,displayed:[...queue,...expired,...unavailable]};
+}
 let kyShadow,kyPanel,kySelected=null,kyNoticeLang=null,kyView='queue';
 function kyPanelOpen(open){kyPanel.hidden=!open;if(open)kyRender();}
 function kyShowView(next){
@@ -1202,12 +1235,11 @@ function kyMountPanel(){
     const visible=courses.filter(x=>x.lessons);
     const c=visible.find(x=>x.key===kySelected)||visible.find(x=>x.key===r?.courseKey)||visible[0];
     if(!c){$('lessons').replaceChildren();for(const n of ['total','completed','pending'])$(n).textContent='—';$('course-title').textContent=kyT('course.waiting');$('course-badge').textContent='';$('queue-count').textContent='';return;}
-    const unfinished=makeQueue(c.lessons,{criterion:'video',courseKey:c.courseKey,currentCourseKey:c.courseKey,mode:p.mode});
-    const expired=unfinished.filter(l=>l.expired),queue=unfinished.filter(l=>!l.expired),displayed=[...queue,...expired];
+    const {queue,expired,unavailable,displayed}=kyLessonGroups(c.lessons);
     $('course-title').textContent=c.title||c.key;$('course-badge').textContent=c.section||c.key;
-    $('total').textContent=c.total??c.lessons.length;$('completed').textContent=c.completed??c.lessons.filter(l=>l.videoCompletion==='complete').length;$('pending').textContent=c.lessons.filter(l=>l.videoCompletion==='incomplete').length;
-    $('queue-count').textContent=kyT('queue.count',{n:queue.length})+(expired.length?kyT('queue.expired',{n:expired.length}):'');$('empty').hidden=displayed.length!==0;
-    $('lessons').replaceChildren(...displayed.map((l,i)=>{const row=document.createElement('div');row.className='lesson';const n=document.createElement('span'),wrap=document.createElement('div'),name=document.createElement('h3'),meta=document.createElement('small'),duration=document.createElement('span'),deadline=document.createElement('span');n.className='ordinal';n.textContent=l.expired?'—':String(i+1).padStart(2,'0');name.textContent=l.title;meta.textContent=l.position||(l.week?kyT('week',{n:l.week}):kyT('week.unknown'));if(l.expired||l.attendance==='attended'){const b=document.createElement('span');b.className='badge';b.textContent=l.expired?kyT('badge.expired'):kyT('badge.attended');meta.append(b);}wrap.append(name,meta);duration.className='duration';duration.textContent=l.duration||'—';deadline.className=l.expired?'deadline expired':'deadline';deadline.textContent=l.deadline||kyT('deadline.unknown');row.append(n,wrap,duration,deadline);return row;}));
+    $('total').textContent=c.total??c.lessons.length;$('completed').textContent=c.completed??c.lessons.filter(l=>l.videoCompletion==='complete').length;$('pending').textContent=displayed.length;
+    $('queue-count').textContent=kyT('queue.count',{n:queue.length})+(expired.length?kyT('queue.expired',{n:expired.length}):'')+(unavailable.length?kyT('queue.unavailable',{n:unavailable.length}):'');$('empty').hidden=displayed.length!==0;
+    $('lessons').replaceChildren(...displayed.map((l,i)=>{const row=document.createElement('div');row.className='lesson';const n=document.createElement('span'),wrap=document.createElement('div'),name=document.createElement('h3'),meta=document.createElement('small'),duration=document.createElement('span'),deadline=document.createElement('span');n.className='ordinal';n.textContent=i>=queue.length?'—':String(i+1).padStart(2,'0');name.textContent=l.title;meta.textContent=l.position||(l.week?kyT('week',{n:l.week}):kyT('week.unknown'));if(l.expired||!l.available||l.attendance==='attended'){const b=document.createElement('span');b.className='badge';b.textContent=l.expired?kyT('badge.expired'):kyT('badge.attended');meta.append(b);}wrap.append(name,meta);duration.className='duration';duration.textContent=l.duration||'—';deadline.className=l.expired?'deadline expired':'deadline';deadline.textContent=l.deadline||kyT('deadline.unknown');row.append(n,wrap,duration,deadline);return row;}));
   };
   kyRender();kyShowView(kyView);
 }

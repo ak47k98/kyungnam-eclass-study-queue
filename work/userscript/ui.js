@@ -1,3 +1,10 @@
+function kyLessonGroups(lessons){
+  const unfinished=lessons.filter(l=>l.videoCompletion==='incomplete');
+  const queue=unfinished.filter(l=>!l.expired&&l.available===true);
+  const expired=unfinished.filter(l=>l.expired);
+  const unavailable=unfinished.filter(l=>!l.expired&&l.available!==true);
+  return {queue,expired,unavailable,displayed:[...queue,...expired,...unavailable]};
+}
 let kyShadow,kyPanel,kySelected=null,kyNoticeLang=null,kyView='queue';
 function kyPanelOpen(open){kyPanel.hidden=!open;if(open)kyRender();}
 function kyShowView(next){
@@ -56,12 +63,11 @@ function kyMountPanel(){
     const visible=courses.filter(x=>x.lessons);
     const c=visible.find(x=>x.key===kySelected)||visible.find(x=>x.key===r?.courseKey)||visible[0];
     if(!c){$('lessons').replaceChildren();for(const n of ['total','completed','pending'])$(n).textContent='—';$('course-title').textContent=kyT('course.waiting');$('course-badge').textContent='';$('queue-count').textContent='';return;}
-    const unfinished=makeQueue(c.lessons,{criterion:'video',courseKey:c.courseKey,currentCourseKey:c.courseKey,mode:p.mode});
-    const expired=unfinished.filter(l=>l.expired),queue=unfinished.filter(l=>!l.expired),displayed=[...queue,...expired];
+    const {queue,expired,unavailable,displayed}=kyLessonGroups(c.lessons);
     $('course-title').textContent=c.title||c.key;$('course-badge').textContent=c.section||c.key;
-    $('total').textContent=c.total??c.lessons.length;$('completed').textContent=c.completed??c.lessons.filter(l=>l.videoCompletion==='complete').length;$('pending').textContent=c.lessons.filter(l=>l.videoCompletion==='incomplete').length;
-    $('queue-count').textContent=kyT('queue.count',{n:queue.length})+(expired.length?kyT('queue.expired',{n:expired.length}):'');$('empty').hidden=displayed.length!==0;
-    $('lessons').replaceChildren(...displayed.map((l,i)=>{const row=document.createElement('div');row.className='lesson';const n=document.createElement('span'),wrap=document.createElement('div'),name=document.createElement('h3'),meta=document.createElement('small'),duration=document.createElement('span'),deadline=document.createElement('span');n.className='ordinal';n.textContent=l.expired?'—':String(i+1).padStart(2,'0');name.textContent=l.title;meta.textContent=l.position||(l.week?kyT('week',{n:l.week}):kyT('week.unknown'));if(l.expired||l.attendance==='attended'){const b=document.createElement('span');b.className='badge';b.textContent=l.expired?kyT('badge.expired'):kyT('badge.attended');meta.append(b);}wrap.append(name,meta);duration.className='duration';duration.textContent=l.duration||'—';deadline.className=l.expired?'deadline expired':'deadline';deadline.textContent=l.deadline||kyT('deadline.unknown');row.append(n,wrap,duration,deadline);return row;}));
+    $('total').textContent=c.total??c.lessons.length;$('completed').textContent=c.completed??c.lessons.filter(l=>l.videoCompletion==='complete').length;$('pending').textContent=displayed.length;
+    $('queue-count').textContent=kyT('queue.count',{n:queue.length})+(expired.length?kyT('queue.expired',{n:expired.length}):'')+(unavailable.length?kyT('queue.unavailable',{n:unavailable.length}):'');$('empty').hidden=displayed.length!==0;
+    $('lessons').replaceChildren(...displayed.map((l,i)=>{const row=document.createElement('div');row.className='lesson';const n=document.createElement('span'),wrap=document.createElement('div'),name=document.createElement('h3'),meta=document.createElement('small'),duration=document.createElement('span'),deadline=document.createElement('span');n.className='ordinal';n.textContent=i>=queue.length?'—':String(i+1).padStart(2,'0');name.textContent=l.title;meta.textContent=l.position||(l.week?kyT('week',{n:l.week}):kyT('week.unknown'));if(l.expired||!l.available||l.attendance==='attended'){const b=document.createElement('span');b.className='badge';b.textContent=l.expired?kyT('badge.expired'):kyT('badge.attended');meta.append(b);}wrap.append(name,meta);duration.className='duration';duration.textContent=l.duration||'—';deadline.className=l.expired?'deadline expired':'deadline';deadline.textContent=l.deadline||kyT('deadline.unknown');row.append(n,wrap,duration,deadline);return row;}));
   };
   kyRender();kyShowView(kyView);
 }

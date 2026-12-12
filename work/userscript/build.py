@@ -5,7 +5,7 @@ root=Path(__file__).resolve().parent
 base=root.parent/'extension'
 out=root.parent.parent/'outputs'
 out.mkdir(exist_ok=True)
-version='0.3.18'
+version='0.3.19'
 # 更新地址只从本地读取，避免随仓库公开：
 #   1) 环境变量 KY_UPDATE_BASE（设为空字符串可强制生成无更新地址的干净版本）
 #   2) work/userscript/local.config.json 的 updateBase 字段（该文件已加入 .gitignore）
