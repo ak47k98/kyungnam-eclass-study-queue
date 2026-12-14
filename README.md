@@ -26,6 +26,11 @@
 
 ### 安装
 
+> [!IMPORTANT]
+> **请先在浏览器中授权油猴运行用户脚本。**
+> 安装油猴后，右键点击 Tampermonkey 图标，选择「管理扩展」，开启 **「允许用户脚本」**（Allow User Scripts）。
+> 如果没有这个开关，请打开 `edge://extensions` 或 `chrome://extensions`，开启 **「开发人员模式」**。设置后刷新 e-Class 页面。[油猴官方说明](https://www.tampermonkey.net/faq.php?ext=iikm&q=Q209)
+
 1. 在 Edge 或 Chrome 中安装 [Tampermonkey](https://www.tampermonkey.net/) 扩展。
 2. 下载本仓库的 `outputs/kyungnam-study-queue.user.js`。
 3. 打开 Tampermonkey 管理面板 → “实用工具 / Utilities” → “从文件导入 / Import from file”，选择刚下载的 `.user.js`；也可以新建脚本后粘贴全部内容。
@@ -96,6 +101,11 @@ It does **not** answer quizzes, do assignments, or fake completion. Completion i
 
 ### Install
 
+> [!IMPORTANT]
+> **Give Tampermonkey permission to run userscripts in your browser.**
+> After installing Tampermonkey, right-click its icon, select **Manage Extension**, and turn on **Allow User Scripts**.
+> If the switch is missing, open `edge://extensions` or `chrome://extensions` and enable **Developer mode**. Reload e-Class. [Tampermonkey instructions](https://www.tampermonkey.net/faq.php?ext=iikm&q=Q209)
+
 1. Install [Tampermonkey](https://www.tampermonkey.net/) in Edge or Chrome.
 2. Download `outputs/kyungnam-study-queue.user.js` from this repository.
 3. In Tampermonkey, open **Utilities → Import from file** and choose the downloaded `.user.js`; or create a new script and paste the whole file.
@@ -165,6 +175,11 @@ An empty `KY_UPDATE_BASE` produces a clean script with no automatic update URL. 
 - 미디어가 로드되지 않아도 페이지를 열어 두어 플랫폼이 접속 시간으로 출석을 누적하게 합니다.
 
 ### 설치
+
+> [!IMPORTANT]
+> **브라우저에서 Tampermonkey에 사용자 스크립트 실행 권한을 부여하세요.**
+> 설치 후 Tampermonkey 아이콘을 마우스 오른쪽 버튼으로 클릭하고 **확장 프로그램 관리**에서 **사용자 스크립트 허용**(Allow User Scripts)을 켜세요.
+> 해당 옵션이 없으면 `edge://extensions` 또는 `chrome://extensions`에서 **개발자 모드**를 켜세요. 설정 후 e-Class 페이지를 새로고침하세요. [Tampermonkey 공식 안내](https://www.tampermonkey.net/faq.php?ext=iikm&q=Q209)
 
 1. Edge 또는 Chrome에 [Tampermonkey](https://www.tampermonkey.net/) 확장을 설치합니다.
 2. 이 저장소의 `outputs/kyungnam-study-queue.user.js`를 내려받습니다.
