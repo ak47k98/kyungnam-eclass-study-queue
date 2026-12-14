@@ -34,10 +34,28 @@
 > 如果没有这个开关，请打开 `edge://extensions` 或 `chrome://extensions`，开启 **「开发人员模式」**。设置后刷新 e-Class 页面。[油猴官方说明](https://www.tampermonkey.net/faq.php?ext=iikm&q=Q209)
 
 1. 在 Edge 或 Chrome 中安装 [Tampermonkey](https://www.tampermonkey.net/) 扩展。
-2. 下载本仓库的 `outputs/kyungnam-study-queue.user.js`。
-3. 打开 Tampermonkey 管理面板 → “实用工具 / Utilities” → “从文件导入 / Import from file”，选择刚下载的 `.user.js`；也可以新建脚本后粘贴全部内容。
+2. [点击安装最新版](https://raw.githubusercontent.com/ak47k98/kyungnam-eclass-study-queue/main/outputs/kyungnam-study-queue.user.js)，在油猴中确认安装。如果浏览器直接下载文件，按下一步导入。
+3. 仅在需要手动导入时，打开 Tampermonkey 管理面板 → “实用工具 / Utilities” → “从文件导入 / Import from file”，选择刚下载的 `.user.js`；也可以新建脚本后粘贴全部内容。
 4. 确认脚本只匹配 `https://cyber.kyungnam.ac.kr/ilos/*` 并已启用。
 5. 打开 e-Class 页面，右下角会出现“学习队列”按钮。
+
+### 通过 GitHub 自动更新
+
+> [!IMPORTANT]
+> **更新 URL 请使用下方完整链接。** `127.0.0.1` 指向你自己的电脑。普通用户无需搭建本地服务。固定版本的 Release 链接只对应一个版本。
+
+新安装或从旧版迁移时，先检查一次设置。已经填好下方地址的用户无需重复操作。
+
+1. 打开油猴管理面板 → 已安装脚本 → 庆南 e-Class 学习队列 → **设置** → **更新**。
+2. 勾选 **检查更新**，把下方地址粘贴到 **更新 URL**，点击 **保存**。
+
+```text
+https://raw.githubusercontent.com/ak47k98/kyungnam-eclass-study-queue/main/outputs/kyungnam-study-queue.user.js
+```
+
+3. 点击 **检查用户脚本的更新** 可立即检查。更新完成后刷新 e-Class 页面，查看面板版本号。
+
+油猴会按设置的周期检查更新，GitHub 缓存也可能造成延迟。此地址跟随 `main` 分支，可能早于正式 Release。维护者发布新版时需要提高 `@version` 并推送重新构建的脚本，仅修改 README 不会触发更新。
 
 ### 使用（零基础）
 
@@ -111,10 +129,28 @@ It does **not** answer quizzes, do assignments, or fake completion. Completion i
 > If the switch is missing, open `edge://extensions` or `chrome://extensions` and enable **Developer mode**. Reload e-Class. [Tampermonkey instructions](https://www.tampermonkey.net/faq.php?ext=iikm&q=Q209)
 
 1. Install [Tampermonkey](https://www.tampermonkey.net/) in Edge or Chrome.
-2. Download `outputs/kyungnam-study-queue.user.js` from this repository.
+2. [Install the latest script](https://raw.githubusercontent.com/ak47k98/kyungnam-eclass-study-queue/main/outputs/kyungnam-study-queue.user.js) and confirm in Tampermonkey. Use step 3 only if your browser downloads the file.
 3. In Tampermonkey, open **Utilities → Import from file** and choose the downloaded `.user.js`; or create a new script and paste the whole file.
 4. Confirm that the script matches only `https://cyber.kyungnam.ac.kr/ilos/*` and is enabled.
 5. Open e-Class. A **Learning Queue** button appears at the bottom-right.
+
+### Automatic updates from GitHub
+
+> [!IMPORTANT]
+> **Use the full URL below.** `127.0.0.1` points to your own computer. No local server is needed. A version-specific release link stays on that version.
+
+For a new install or an upgrade from an older version, check this setting once. Skip these steps if the URL already matches.
+
+1. Open the Tampermonkey dashboard → Installed userscripts → this script → **Settings** → **Updates**.
+2. Enable **Check for updates**, paste the following into **Update URL**, and click **Save**.
+
+```text
+https://raw.githubusercontent.com/ak47k98/kyungnam-eclass-study-queue/main/outputs/kyungnam-study-queue.user.js
+```
+
+3. Click **Check for userscript updates** to check now. After updating, reload e-Class and check the version in the panel.
+
+Tampermonkey checks periodically. GitHub caching may delay detection. This URL tracks `main`, which may be ahead of a release. Maintainers must increase `@version` and push the rebuilt script. README edits alone do not trigger updates.
 
 ### Usage (beginner)
 
@@ -188,10 +224,28 @@ An empty `KY_UPDATE_BASE` produces a clean script with no automatic update URL. 
 > 해당 옵션이 없으면 `edge://extensions` 또는 `chrome://extensions`에서 **개발자 모드**를 켜세요. 설정 후 e-Class 페이지를 새로고침하세요. [Tampermonkey 공식 안내](https://www.tampermonkey.net/faq.php?ext=iikm&q=Q209)
 
 1. Edge 또는 Chrome에 [Tampermonkey](https://www.tampermonkey.net/) 확장을 설치합니다.
-2. 이 저장소의 `outputs/kyungnam-study-queue.user.js`를 내려받습니다.
+2. [최신 스크립트 설치](https://raw.githubusercontent.com/ak47k98/kyungnam-eclass-study-queue/main/outputs/kyungnam-study-queue.user.js)를 누르고 Tampermonkey에서 설치를 확인하세요. 파일이 다운로드된 경우에만 3단계를 진행하세요.
 3. Tampermonkey 관리 패널 → **유틸리티 / Utilities** → **파일에서 가져오기 / Import from file**에서 내려받은 `.user.js`를 선택합니다. 새 스크립트를 만들어 전체 내용을 붙여 넣어도 됩니다.
 4. 스크립트가 `https://cyber.kyungnam.ac.kr/ilos/*`에만 적용되고 사용 중인지 확인합니다.
 5. e-Class를 열면 오른쪽 아래에 **학습 대기열** 버튼이 나타납니다.
+
+### GitHub 자동 업데이트
+
+> [!IMPORTANT]
+> **아래 주소 전체를 사용하세요.** `127.0.0.1`은 본인의 컴퓨터를 가리킵니다. 로컬 서버는 필요 없습니다. 특정 버전의 릴리스 링크는 해당 버전만 제공합니다.
+
+처음 설치하거나 이전 버전에서 전환할 때 한 번 확인하세요. 주소가 이미 같다면 다시 설정할 필요가 없습니다.
+
+1. Tampermonkey 관리 패널 → 설치된 사용자 스크립트 → 해당 스크립트 → **설정** → **업데이트**로 이동하세요.
+2. **업데이트 확인**을 켜고 **업데이트 URL**에 아래 주소를 붙여 넣은 뒤 **저장**하세요.
+
+```text
+https://raw.githubusercontent.com/ak47k98/kyungnam-eclass-study-queue/main/outputs/kyungnam-study-queue.user.js
+```
+
+3. **사용자 스크립트 업데이트 확인**을 누르면 즉시 확인할 수 있습니다. 업데이트 후 e-Class를 새로고침하고 패널에서 버전을 확인하세요.
+
+Tampermonkey는 설정한 주기에 따라 확인하며 GitHub 캐시로 인해 지연될 수 있습니다. 이 주소는 `main` 브랜치를 따르므로 정식 릴리스보다 앞설 수 있습니다. 관리자는 `@version`을 올리고 다시 빌드한 스크립트를 푸시해야 합니다. README 변경만으로는 업데이트되지 않습니다.
 
 ### 사용 방법 (초보자)
 
