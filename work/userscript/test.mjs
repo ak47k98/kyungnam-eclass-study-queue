@@ -425,6 +425,13 @@ test('the help page exists in every interface language',()=>{
   const tables=p.api.ui;
   const keys=Object.keys(tables.zh).filter(k=>k.startsWith('help.')||k==='nav.help');
   assert.ok(keys.length>=30,keys.length);
+  for(const lang of ['zh','en','ko']){
+    const guide=keys.map(k=>tables[lang][k]).join(' ');
+    assert.ok(tables[lang]['help.choose'].includes(tables[lang]['scope.current']));
+    assert.ok(tables[lang]['help.portal'].includes(tables[lang]['scope.global']));
+    assert.doesNotMatch(guide,/Tampermonkey|安装油猴|install the script|설치/i);
+    for(const action of ['scan','start','stop','reset'])assert.ok(guide.includes(tables[lang]['action.'+action]));
+  }
   for(const lang of ['zh','en','ko'])for(const k of keys)assert.ok(tables[lang][k],lang+' '+k);
   assert.equal(p.api.lang.t('nav.help'),'使用说明');assert.equal(p.api.lang.t('action.reset'),'强制重置');p.api.lang.set('en');
   assert.equal(p.api.lang.t('help.title'),'How to use');assert.equal(p.api.lang.t('action.reset'),'Force reset');p.api.lang.set('ko');

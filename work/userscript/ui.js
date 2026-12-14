@@ -39,6 +39,7 @@ function kyMountPanel(){
   const safe=fn=>()=>{try{fn();}catch(e){note(e.message);}};
   const updatePrefs=extra=>{const p={...kyPrefs(),...extra};GM_setValue('kyungnam-queue-settings',p);if(extra.lang)kySetLang(extra.lang);kyRender();};
   $('ky-launch').onclick=()=>kyPanelOpen(kyPanel.hidden);$('ky-close').onclick=()=>kyPanelOpen(false);
+  $('help-back').onclick=()=>kyShowView('queue');
   $('nav-queue').onclick=()=>kyShowView('queue');$('nav-help').onclick=()=>kyShowView('help');
   for(const [id,lang] of [['lang-zh','zh'],['lang-en','en'],['lang-ko','ko']])$(id).onclick=()=>updatePrefs({lang});
   $('current').onclick=()=>updatePrefs({mode:'current'});$('global').onclick=()=>updatePrefs({mode:'global'});
