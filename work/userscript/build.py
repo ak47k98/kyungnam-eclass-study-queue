@@ -5,7 +5,7 @@ root=Path(__file__).resolve().parent
 base=root.parent/'extension'
 out=root.parent.parent/'outputs'
 out.mkdir(exist_ok=True)
-version='0.3.19'
+version='0.4.4'
 # 更新地址只从本地读取，避免随仓库公开：
 #   1) 环境变量 KY_UPDATE_BASE（设为空字符串可强制生成无更新地址的干净版本）
 #   2) work/userscript/local.config.json 的 updateBase 字段（该文件已加入 .gitignore）
@@ -33,6 +33,11 @@ def module(name):
 actions=module('actions.mjs')
 actions=actions.replace('window.confirm','unsafeWindow.confirm').replace('original.call(window,message)','original.call(unsafeWindow,message)')
 actions=actions.replace("const send=(type,extra={})=>chrome.runtime.sendMessage({type,token:config.token,unitId:config.unitId,...extra}).catch(()=>{});","const send=(type,extra={})=>kyMedia({type,token:config.token,unitId:config.unitId,...extra});")
+# The userscript guard handles both legacy policies and per-run consent.
+actions=actions[:actions.index('let kyConfirmInstalled')]+'''function kyArmConfirm(match,ttl=30000){
+  kyConfirmPolicies.push({until:Date.now()+ttl,match});
+}
+'''+actions[actions.index('function clickCourseCard'):]
 if 'chrome.' in actions: raise RuntimeError('Userscript still depends on Chrome extension APIs')
 html=(base/'dashboard.html').read_text().split('<body>',1)[1].split('<script type="module"',1)[0]
 html=re.sub(r'<section class="connection">.*?</section>','<section class="connection"><span data-ky="connection.note">在原课程页面读取；运行时新建一个油猴工作窗口。</span><div class="lang-switch" role="group" aria-label="语言"><button type="button" id="lang-zh">中文</button><button type="button" id="lang-en">English</button><button type="button" id="lang-ko">한국어</button></div></section>',html,flags=re.S)
@@ -59,7 +64,7 @@ UPDATE_LINES// @description  仅播放未完成视频；当前/全局课程切�
 // ==/UserScript==
 '''.replace('VERSION',version).replace('UPDATE_LINES',update_lines)
 ui=(root/'ui.js').read_text()
-parts=[module('model.mjs'),module('adapter.mjs'),module('decisions.mjs'),actions,'const KY_VERSION='+json.dumps(version)+';','const KY_HTML='+json.dumps(html,ensure_ascii=False)+';','const KY_CSS='+json.dumps(css,ensure_ascii=False)+';',(root/'i18n.js').read_text(),(root/'runtime.js').read_text(),ui,'kyBoot();']
+parts=[module('model.mjs'),module('adapter.mjs'),module('decisions.mjs'),actions,'const KY_VERSION='+json.dumps(version)+';','const KY_HTML='+json.dumps(html,ensure_ascii=False)+';','const KY_CSS='+json.dumps(css,ensure_ascii=False)+';',(root/'i18n.js').read_text(),(root/'runtime.js').read_text(),(root/'review.js').read_text(),(root/'titles.js').read_text(),ui,'kyBoot();']
 script=header+'\n(function(){\n\'use strict\';\n'+ '\n\n'.join(parts)+'\n})();\n'
 target=out/'kyungnam-study-queue.user.js'
 temporary=target.with_suffix('.js.tmp')

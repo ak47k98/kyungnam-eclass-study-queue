@@ -7,8 +7,8 @@ import {randomUUID} from 'node:crypto';
 const file=new URL('../../outputs/kyungnam-study-queue.user.js',import.meta.url);
 const bundle=readFileSync(file,'utf8');
 const testBundle=bundle.replace(/kyBoot\(\);\s*\}\)\(\);\s*$/,
-  `globalThis.testApi={start:kyStart,advance:kyAdvance,media:kyMedia,stop:kyStop,watchdog:kyParentWatchdog,
-    lessonGroups:kyLessonGroups,lang:{set:kySetLang,loc:kyLoc,t:kyT},ui:KY_UI,
+  `const nativeExit=saveAndExit;globalThis.testApi={restoreExit:()=>{saveAndExit=nativeExit;},start:kyStart,advance:kyAdvance,media:kyMedia,stop:kyStop,watchdog:kyParentWatchdog,
+    diagnosis:()=>({detail:kyTitleDetail,status:kyTitleStatus}),translate:kyTranslate,title:kyDisplayTitle,meta:kyLessonMeta,lessonGroups:kyLessonGroups,lang:{set:kySetLang,loc:kyLoc,t:kyT},ui:KY_UI,
     poll:()=>{const s=kyLoad();return kyPollAttendance(s,s.run,true);},parseUnit:kyParseUnitFragment,
     commit:kySave,reset:kyForceReset,setup(p){readLmsPage=()=>p;clickCourseCard=(key)=>testCommands.push(['course',key]);clickVideoUnit=(id,expired)=>testCommands.push(['unit',id,expired]);saveAndExit=()=>testCommands.push(['save']);installPlaybackController=c=>{globalThis.__kyQueueController={token:c.token,stop(){}};testCommands.push(['player',c]);};kyMountPanel=()=>{};},courseClick:fn=>{clickCourseCard=fn;},boot:kyBoot};\n})();`);
 if(testBundle===bundle)throw new Error('Could not instrument userscript for isolated tests');
@@ -20,7 +20,7 @@ function createHarness(){
   const values=new Map(),commands=[],opened=[];let closeCount=0;
   function page(snapshot,url,tab={}){
     const timers=[],location={href:url,get pathname(){return new URL(this.href).pathname;},assign(next){commands.push(['navigate',next]);this.href=next;},reload(){commands.push(['reload',this.href]);}};
-    const window={close(){closeCount++;},confirm(){return true;}};
+    const window={close(){closeCount++;},confirm(){return window.manual?window.manual():true;}};
     const context={console,URL,Date,crypto:{randomUUID},location,window,unsafeWindow:window,testCommands:commands,
       __kyAttendanceReader:(r)=>({id:r?.unitId,percent:0,studiedSeconds:0,requiredSeconds:100}),
       setInterval:f=>{timers.push(f);return timers.length;},clearInterval:()=>{},setTimeout:f=>{timers.push(f);return timers.length;},clearTimeout:()=>{},
@@ -61,14 +61,12 @@ test('Tampermonkey tab metadata preserves one owner across real document restart
   const token=h.state.run.token;
   worker.api.media({type:'MEDIA_ENDED',token,unitId:'101'});assert.equal(h.state.run.phase,'attendance-wait');assert.equal(h.state.run.status,'running');
   await finishAttendance(worker);assert.equal(h.state.run.phase,'verify');
-  worker=returnWithFreshDocument(h,detail(50),lesson.url,tab);assert.equal(h.state.run.repeats['101'],2);
-  worker=h.page({kind:'player',courseKey:key},origin+'/ilos/cls/st/online/online_learning_form.acl',tab);worker.boot();
-  assert.equal(h.commands.filter(x=>x[0]==='player').at(-1)[1].replay,true);
-  useAttendance(worker,readyUnit());
-  worker.api.media({type:'MEDIA_ENDED',token,unitId:'101'});
-  await finishAttendance(worker);
-  worker=returnWithFreshDocument(h,detail(100),lesson.url,tab);assert.equal(h.state.run.phase,'confirm-lesson');
-  worker=h.page(course(true),origin+'/ilos/cls/st/submain/submain_form.acl',tab);worker.boot();assert.equal(h.state.run.status,'complete');assert.equal(h.closeCount,1);
+  worker=returnWithFreshDocument(h,detail(50),lesson.url,tab);assert.equal(h.state.run.repeats['101'],1);
+  assert.equal(Object.values(h.state.run.results)[0].status,'pending');
+  worker=h.page(course(true),origin+'/ilos/cls/st/submain/submain_form.acl',tab);
+  useAttendance(worker,readyUnit());worker.boot();await flush();
+  assert.equal(Object.values(h.state.run.results)[0].status,'done');
+  assert.equal(h.state.run.status,'complete');assert.equal(h.closeCount,1);
 });
 
 test('global mode enumerates every course and a copied worker URL cannot acquire a second owner',()=>{
@@ -176,15 +174,17 @@ test('media failure hands off to attendance wait instead of closing the worker',
   assert.equal(h.state.run.phase,'verify');
 });
 
-test('an owned queue stops on the other-device confirm instead of hanging',()=>{
+test('other-device prompts remain manual even with consent',()=>{
   const h=createHarness(),parent=h.page(course(),origin+'/ilos/cls/st/submain/submain_form.acl');parent.api.start();
   const tab={};h.page(course(),h.opened[0].url,tab).boot();h.page(detail(0),lesson.url,tab).boot();
   const worker=h.page({kind:'player',courseKey:key},origin+'/ilos/cls/st/online/online_learning_form.acl',tab);worker.boot();
+  h.values.set('kyungnam-round-confirm',h.state.run.token);
+  let prompted=false;
+  worker.window.manual=()=>{prompted=true;return false;};
   const answer=worker.window.confirm('다른 기기나 브라우저에서 강의를 시청 중입니다.\n연결을 해제하고 시청 하시겠습니까?');
   assert.equal(answer,false);
   assert.equal(h.state.run.status,'error');
-  assert.match(h.state.run.message,/其他设备/);
-  assert.equal(h.closeCount,1);
+  assert.ok(prompted);assert.equal(h.state.run.waitingAt,0);
 });
 
 test('parent watchdog can close an unresponsive worker without claiming a saved completion',()=>{
@@ -214,7 +214,7 @@ test('a platform period restriction exits normally, retains the incomplete lesso
   await finishAttendance(secondWorker);
   returnWithFreshDocument(h,{...detail(100),lessonId:second.id},second.url,tab);
   h.page({...snapshot,lessons:[lesson,{...second,videoCompletion:'complete'}]},origin+'/ilos/cls/st/submain/submain_form.acl',tab).boot();
-  assert.equal(h.state.run.status,'partial');assert.equal(h.state.catalog[key].lessons[0].videoCompletion,'incomplete');
+  await flush();assert.equal(h.state.run.status,'partial');assert.equal(h.state.catalog[key].lessons[0].videoCompletion,'incomplete');
 });
 
 test('expired incomplete lessons are skipped before navigation while current unfinished lessons run',()=>{
@@ -291,7 +291,7 @@ test('history-restored 22 percent is discarded before fresh 100 percent chooses 
   h.page(fresh,lesson.url,tab).boot();
   assert.equal(h.state.run.unitId,'102');assert.equal(h.state.run.repeats['101'],1);
   assert.equal(h.state.run.repeats['102'],1);
-  assert.match(h.state.run.logs.find(x=>/平台确认单元进度/.test(x.text)).text,/100%/);
+  assert.equal(Object.values(h.state.run.results)[0].status,'pending');
 });
 
 test('attendance fragment parser reads representative unit times',()=>{
@@ -345,9 +345,9 @@ test('attendance wait budget expires into save-and-skip instead of killing the q
   assert.equal(h.state.run.unitGaveUp,true);
   assert.equal(h.commands.filter(x=>x[0]==='save').length,1);
   returnWithFreshDocument(h,detail(50),lesson.url,tab);
-  assert.equal(h.state.run.phase,'course');
-  assert.deepEqual(h.state.run.ignored,[lesson.id]);
-  assert.match(h.state.run.message,/出勤等待超时|仍未完成/);
+  assert.equal(h.state.run.phase,'confirm-lesson');
+  assert.equal(Object.values(h.state.run.results)[0].status,'pending');
+  assert.equal(h.state.run.repeats['101'],1);
 });
 
 test('attendance wait budget scales with the remaining required time',async()=>{
@@ -401,7 +401,7 @@ test('leaving the player page without a script save switches to verification',()
   assert.equal(h.state.run.phase,'verify');
   assert.match(h.state.run.message,/播放页面已离开/);
   back.api.advance();
-  assert.equal(h.state.run.phase,'opening');
+  assert.equal(h.state.run.phase,'confirm-lesson');
   assert.equal(h.commands.filter(x=>x[0]==='unit').at(-1)[1],'101');
 });
 
@@ -411,6 +411,7 @@ test('language switch translates panel labels and runtime messages',()=>{
   p.api.lang.set('en');
   assert.equal(p.api.lang.t('brand'),'Learning Queue');
   assert.equal(p.api.lang.loc('已有队列在运行，请先停止。'),'A queue is already running; stop it first.');
+  assert.equal(p.api.lang.loc('点击课程入口后未跳转，已跳过本课程。'),'The course entry did not navigate; this course was skipped.');
   p.api.lang.set('ko');
   assert.equal(p.api.lang.t('action.start'),'대기열 시작');
   assert.match(p.api.lang.loc('准备课时：자료 구조（已过期，不保证补成）'),/만료됨/);
@@ -511,7 +512,7 @@ test('a save that returns to the course page is routed back to the original less
   assert.match(h.commands.at(-1)[1],/activity_form\.acl\?m=lecture_weeks&n=9000001/);
 });
 
-test('attendance fallback uses the platform daemon status',async()=>{
+test('daemon status alone cannot replace platform times',async()=>{
   const h=createHarness();h.page(course(),origin+'/ilos/cls/st/submain/submain_form.acl').api.start();
   const tab={};h.page(course(),h.opened[0].url,tab).boot();h.page(detail(0),lesson.url,tab).boot();
   const worker=h.page({kind:'player',courseKey:key},origin+'/ilos/cls/st/online/online_learning_form.acl',tab);worker.boot();
@@ -520,7 +521,7 @@ test('attendance fallback uses the platform daemon status',async()=>{
   worker.api.media({type:'MEDIA_ENDED',token:h.state.run.token,unitId:'101'});
   await flush();await worker.api.poll();
   assert.equal(h.state.run.attendance.fallback,true);
-  assert.equal(h.commands.filter(x=>x[0]==='save').length,1);
+  assert.equal(h.commands.filter(x=>x[0]==='save').length,0);
 });
 
 function playingFixture(){
@@ -576,4 +577,204 @@ test('language changes reach an already open tab',()=>{
   p.context.GM_addValueChangeListener=(key,fn)=>listeners.set(key,fn);p.boot();
   listeners.get('kyungnam-queue-settings')('',{}, {lang:'en'},true);
   assert.equal(p.api.lang.t('brand'),'Learning Queue');
+});
+
+for(const stopping of [false,true])test('persistent post-save redirects stop across document restarts, stopping='+stopping,async()=>{
+  const {h,parent,worker,tab}=playingFixture();
+  if(stopping){parent.api.stop();worker.api.advance();}
+  else{useAttendance(worker,readyUnit());await worker.api.poll();await worker.api.poll();}
+  const start=h.commands.length;
+  for(let i=0;i<3;i++){
+    const wrong=h.page(course(),origin+'/ilos/cls/st/submain/submain_form.acl',tab);
+    wrong.boot();
+    assert.equal(h.commands.length,start+i);
+    h.state.run.saveReturnErrorAt=Date.now()-9000;
+    wrong.api.advance();
+  }
+  assert.equal(h.commands.slice(start).filter(c=>c[0]==='navigate').length,2);
+  assert.equal(h.state.run.status,stopping?'stopped':'error');
+  assert.equal(h.state.run.needsSaveRefresh,false);
+  assert.match(h.state.run.message,/保存结果未确认/);
+  assert.ok(h.closeCount>0);
+});
+
+test('the last return attempt can still verify and clears the redirect count',async()=>{
+  const {h,worker,tab}=playingFixture();
+  useAttendance(worker,readyUnit());await worker.api.poll();await worker.api.poll();
+  for(let i=0;i<2;i++){
+    h.state.run.saveReturnErrorAt=Date.now()-9000;
+    h.page(course(),origin+'/ilos/cls/st/submain/submain_form.acl',tab).boot();
+  }
+  assert.equal(h.state.run.saveReturnAttempts,2);
+  returnWithFreshDocument(h,detail(100),lesson.url,tab);
+  assert.equal(h.state.run.saveReturnAttempts,0);
+  assert.equal(h.state.run.phase,'confirm-lesson');
+  assert.equal(h.state.run.status,'running');
+});
+
+test('percentage cannot replace required time; sufficient time is enough on first reading',async()=>{
+  const {worker,saves}=playingFixture();
+  useAttendance(worker,{id:'101',percent:100,studiedSeconds:100,requiredSeconds:null});
+  await worker.api.poll();await worker.api.poll();assert.equal(saves(),0);
+  useAttendance(worker,{...readyUnit(),percent:41});await worker.api.poll();assert.equal(saves(),1);
+});
+for(const failed of [false,true])test('A checked once after B and before C even on failure '+failed,async()=>{
+  const {h,worker,tab}=playingFixture();
+  const snapshot=detail(20);
+  for(const id of ['102','103'])snapshot.units.push({...snapshot.units[0],id});
+  useAttendance(worker,readyUnit());await worker.api.poll();
+  returnWithFreshDocument(h,snapshot,lesson.url,tab);
+  assert.equal(h.state.run.unitId,'102');
+  const b=h.page({kind:'player',courseKey:key},worker.location.href,tab);b.boot();
+  useAttendance(b,readyUnit('102'));await b.api.poll();
+  h.page(snapshot,lesson.url,tab).boot();
+  const next=h.page(snapshot,lesson.url,tab);let calls=0;
+  next.context.__kyAttendanceReader=r=>{calls++;assert.equal(r.unitId,'101');if(failed)throw Error();return waitUnit();};
+  next.boot();await flush();
+  assert.equal(calls,1);assert.equal(h.state.run.unitId,'103');
+  assert.deepEqual(Object.values(h.state.run.results).map(x=>x.status),[failed?'unknown':'incomplete','pending']);
+  assert.deepEqual(h.commands.filter(x=>x[0]==='unit').map(x=>x[1]),['101','102','103']);
+});
+test('ordinary dialog has scoped opt-in and manual dialogs leave no sensitive text',async()=>{
+  const {h,worker}=playingFixture();useAttendance(worker,readyUnit());await worker.api.poll();
+  let manual=0;worker.window.manual=()=>{assert.ok(h.state.run.waitingAt);manual++;return true;};
+  const confirm=worker.window.confirm;
+  confirm('End this video?');assert.equal(manual,1);
+  h.values.set('kyungnam-round-confirm',h.state.run.token);
+  confirm('End this video?');assert.equal(manual,1);
+  confirm('video authentication PRIVATE');confirm('PRIVATE');assert.equal(manual,3);
+  assert.ok(!JSON.stringify(h.state.run.logs).includes('PRIVATE'));
+  h.values.set('kyungnam-round-confirm','');confirm('End this video?');assert.equal(manual,4);
+});
+test('translation deduplicates Korean names, leaves data intact and ignores late language results',async()=>{
+  const h=createHarness(),p=h.page(course(),origin),c={key,title:'자료구조세미나'};
+  h.values.set('kyungnam-queue-settings',{translate:true});
+  let calls=0;
+  p.context.Translator={create:async()=>({translate:async()=>{calls++;return '数据结构';}})};
+  await p.api.translate([c,c],true);assert.equal(calls,1);assert.equal(p.api.title(c),'数据结构（자료구조세미나）');
+  assert.equal(c.title,'자료구조세미나');p.api.lang.set('ko');assert.equal(p.api.title(c),c.title);
+  p.api.lang.set('en');const job=p.api.translate([c],true);p.api.lang.set('zh');await job;
+  assert.equal(p.api.title(c),'数据结构（자료구조세미나）');assert.equal(calls,1);
+});
+
+test('native exit still uses the platform button and known Korean confirm with opt-in off',async()=>{
+  const {worker,h}=playingFixture();
+  let clicks=0,prompts=0;
+  worker.window.manual=()=>{prompts++;return false;};
+  worker.context.document={querySelectorAll:()=>[{
+    getAttribute:()=>'exitLearning()',getClientRects:()=>[{}],
+    click(){clicks++;assert.equal(worker.window.confirm('학습시간이 출석인정시간보다 적습니다. 나가시겠습니까?'),true);}
+  }]};
+  worker.api.restoreExit();useAttendance(worker,readyUnit());await worker.api.poll();
+  assert.equal(clicks,1);assert.equal(prompts,0);assert.equal(h.state.run.phase,'verify');
+  assert.ok(h.state.run.logs.some(x=>x.text.includes('已自动确认')));
+});
+test('stuck player retains checkpoint without opening another video',async()=>{
+  const {worker,h,saves}=playingFixture();
+  useAttendance(worker,readyUnit());await worker.api.poll();
+  for(let i=0;i<4;i++){h.state.run.exitClickAt-=16000;worker.api.advance();}
+  assert.equal(saves(),4);assert.equal(h.state.run.status,'error');
+  assert.equal(h.state.run.unitId,'101');assert.equal(h.commands.filter(x=>x[0]==='unit').length,1);
+});
+test('a mismatched deferred result cannot complete the video',async()=>{
+  const {worker,h,tab}=playingFixture();
+  useAttendance(worker,readyUnit());await worker.api.poll();
+  returnWithFreshDocument(h,detail(50),lesson.url,tab);
+  const last=h.page(course(true),origin+'/ilos/cls/st/submain/submain_form.acl',tab);
+  useAttendance(last,readyUnit('202'));last.boot();await flush();
+  assert.equal(h.state.run.status,'partial');assert.equal(Object.values(h.state.run.results)[0].status,'unknown');
+});
+test('unavailable translator keeps the original name and does not cache a failure',async()=>{
+  const h=createHarness(),p=h.page(course(),origin),c={key,title:'자료구조세미나'};
+  h.values.set('kyungnam-queue-settings',{translate:true});
+  await p.api.translate([c],true);assert.equal(p.api.title(c),c.title);
+  p.context.Translator={create:async()=>({translate:async()=>{throw Error();}})};
+  await p.api.translate([c],true);assert.equal(p.api.title(c),c.title);
+  assert.ok(!h.values.has('ky-title-v2:zh:'+c.title));
+});
+
+function translationFixture(){
+  const h=createHarness(),p=h.page(course(),origin);
+  h.values.set('kyungnam-queue-settings',{translate:true});
+  return {...p,c:{key,title:'컴퓨터 네트워크세미나'}};
+}
+test('translation uses the page API when the sandbox API is missing',async()=>{
+  const {api,window,c}=translationFixture();
+  window.Translator={create:async()=>({translate:async()=> '计算机网络'})};
+  await api.translate([c],true);
+  assert.equal(api.title(c),'计算机网络（컴퓨터 네트워크세미나）');
+  assert.match(api.diagnosis().detail,/globalThis.Translator=false · unsafeWindow.Translator=true/);
+});
+test('model creation fails independently of availability and keeps click activation',async()=>{
+  const {api,context,c}=translationFixture();let called=false;
+  context.Translator={availability:async()=> 'downloadable',create(){called=true;return Promise.reject({name:'NotSupportedError'});}};
+  const job=api.translate([c],true);assert.equal(called,true);await job;await flush();
+  assert.equal(api.diagnosis().status,'modelError');
+  assert.match(api.diagnosis().detail,/downloadable · create\(\) · NotSupportedError/);
+});
+test('only error name appears on partial translation failure',async()=>{
+  const {api,context,c}=translationFixture();
+  context.Translator={create:async()=>({translate:async t=>{if(t===c.title)throw new TypeError(t);return '数据结构';}})};
+  const second={title:'자료구조세미나'};
+  await api.translate([c,second],true);
+  assert.equal(api.diagnosis().status,'itemError');assert.match(api.diagnosis().detail,/translate\(\) · TypeError · 1\/2/);
+  assert.ok(!api.diagnosis().detail.includes(c.title));assert.equal(api.title(second),'数据结构（자료구조세미나）');
+});
+test('unavailable language is distinguished from missing API',async()=>{
+  const {api,context,c}=translationFixture();
+  await api.translate([c],true);assert.equal(api.diagnosis().status,'missing');
+  context.Translator={availability:async()=> 'unavailable',create:async()=>{throw {name:'NotSupportedError'};}};
+  await api.translate([c],true);await flush();assert.equal(api.diagnosis().status,'pair');
+});
+
+test('glossary combines terms and preserves codes without a model or the old cache',async()=>{
+  const h=createHarness(),p=h.page(course(),origin),c={key,title:'관광소비자행동론 ( 12345- 99)'};
+  h.values.set('kyungnam-queue-settings',{translate:true});
+  h.values.set('ky-title:zh:'+c.title,'bad');
+  let calls=0;p.context.fetch=()=>{calls++};p.context.Translator={create:()=>{calls++}};
+  await p.api.translate([c],true);
+  assert.equal(p.api.title(c),'旅游消费者行为论 ( 12345- 99)（'+c.title+'）');
+  assert.equal(p.api.diagnosis().status,'glossary');
+  p.api.lang.set('en');await p.api.translate([c],true);
+  assert.match(p.api.title(c),/^Tourism Consumer Behavior Theory/);
+  assert.equal(calls,0);assert.doesNotMatch(bundle,/18769|kyOfflineTitles/);
+});
+test('glossary deduplicates semester labels without changing year or grade',async()=>{
+  const {api}=translationFixture(),c={title:'2027년 1학기 [국제처] 2027학년도 1학기 한국어교육센터 학위과정 보강반 중급B'};
+  await api.translate([c],true);
+  assert.match(api.title(c),/^2027学年第1学期 \[国际处\] 韩语教育中心 学位课程补习班 中级B（/);
+});
+test('native translator cannot change the year; codes are excluded from translation',async()=>{
+  const {api,context}=translationFixture(),c={title:'2028년 특수세미나 ( 123- 09)'};
+  let seen;
+  context.Translator={create:async()=>({translate:async text=>{seen=text;return '2031讲座';}})};
+  await api.translate([c],true);assert.equal(seen,'2028년 특수세미나');assert.equal(api.title(c),c.title);
+});
+
+test('lesson glossary handles all six titles, including expired lessons, without a translator',async()=>{
+  const {api,context}=translationFixture();
+  const titles=['듣기/쓰기와 본문','총복습/어휘','문형1/문형2','읽기와 쓰기/듣기와 본문','총복습/종합연습','문형2/점프페이지'];
+  const lessons=titles.map((title,i)=>({title,expired:i===5,videoCompletion:'incomplete'}));
+  let calls=0;context.Translator={create:()=>{calls++;throw Error();}};
+  await api.translate([{title:'한국어',lessons}],true);
+  const zh=['听力／写作与课文','总复习／词汇','句型1／句型2','阅读与写作／听力与课文','总复习／综合练习','句型2／跳转页'];
+  lessons.forEach((l,i)=>assert.equal(api.title(l),zh[i]+'（'+titles[i]+'）'));
+  api.lang.set('en');assert.match(api.title(lessons[2]),/^Sentence Patterns 1 \/ Sentence Patterns 2/);
+  api.lang.set('ko');assert.equal(api.title(lessons[5]),titles[5]);assert.equal(calls,0);
+});
+test('week and deadline use platform time, keeping duration and raw fields intact',()=>{
+  const {api}=translationFixture(),l={position:'14 주 4차시',deadline:'12월 23일 (수) 오후 11:59',duration:'59:23'};
+  assert.equal(api.meta(l).position,'第 14 周 · 第 4 节');
+  assert.equal(api.meta(l).deadline,'12月23日（周三） 23:59');
+  assert.equal(api.meta({deadline:'오전 12:00'}).deadline,'00:00');
+  assert.equal(api.meta({deadline:'오후 12:05'}).deadline,'12:05');
+  api.lang.set('en');assert.equal(api.meta(l).deadline,'Wed, Dec 23 11:59 PM');
+  api.lang.set('ko');assert.equal(api.meta(l).deadline,l.deadline);
+  assert.equal(l.duration,'59:23');assert.equal(l.position,'14 주 4차시');
+});
+test('unknown lesson titles reach the browser translator only when enabled',async()=>{
+  const {api,context}=translationFixture(),l={title:'특별세미나',videoCompletion:'incomplete'};
+  let seen;context.Translator={create:async()=>({translate:async text=>{seen=text;return '专题研讨会';}})};
+  await api.translate([{title:'한국어',lessons:[l]}],true);
+  assert.equal(seen,l.title);assert.equal(api.title(l),'专题研讨会（특별세미나）');
 });

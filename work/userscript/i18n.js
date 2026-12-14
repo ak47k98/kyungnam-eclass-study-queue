@@ -253,6 +253,7 @@ const KY_LOC_RULES=[
   [/^媒体错误：(.*)；媒体未有效播放，但平台会按在场时间累计出勤，保持页面打开等待。$/,'Media error: $1; media never played, but the platform accrues attendance while the page stays open, so it is kept open.','미디어 오류: $1. 미디어가 정상 재생되지 않았지만 플랫폼은 페이지가 열려 있는 동안 출석을 누적하므로 페이지를 열어 둡니다.'],
   [/^媒体已结束，等待平台出勤达标。$/,'Media ended; waiting for platform attendance to meet the requirement.','미디어가 끝났습니다. 플랫폼 출석 기준 충족을 기다립니다.'],
   [/^检测到旧队列长时间无响应，已标记停止；如工作窗口仍在播放请手动关闭，然后可以重新开始。$/,'A stale queue was unresponsive for a long time and was marked stopped; if the worker window is still playing, close it manually, then start again.','오래된 대기열이 장시간 응답하지 않아 중지로 표시했습니다. 작업 창이 아직 재생 중이면 직접 닫은 뒤 다시 시작하세요.'],
+  [/^保存后多次无法返回原课时，已停止跳转，保存结果未确认。$/,'Could not return to the original lesson after repeated attempts. Navigation stopped. Save unconfirmed.','원래 차시로 여러 번 돌아가지 못해 페이지 이동을 중단했습니다. 저장 결과는 확인되지 않았습니다.'],
   [/^保存返回的页面不是原视频课时，且缺少课时标识。$/,'The page after saving is not the original lesson and lacks a lesson ID.','저장 후 페이지가 원래 동영상 차시가 아니며 차시 식별자도 없습니다.'],
   [/^已请求停止，但保存结果无法核实：(.*)$/,'Stop requested, but the saved result could not be verified: $1','중지를 요청했지만 저장 결과를 확인할 수 없습니다: $1'],
   [/^保存后课程身份变化。$/,'The course identity changed after saving.','저장 후 강좌 신원이 변경되었습니다.'],

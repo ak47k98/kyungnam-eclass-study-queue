@@ -2,7 +2,7 @@
 
 [中文](#中文) · [English](#english) · [한국어](#한국어)
 
-一个庆南 e-Class 的 Tampermonkey（油猴）用户脚本：按平台显示的视频完成勾，自动播放未完成课时，并在每次保存后核对平台进度。界面支持中文、English、한국어。
+一个庆南 e-Class 的 Tampermonkey（油猴）用户脚本：按平台显示的视频完成勾，自动播放未完成课时，并在后续核对平台进度。界面支持中文、English、한국어。
 
 ---
 
@@ -16,6 +16,8 @@
 
 ### 功能
 
+- **翻译课程与小节** 会在译名旁保留韩文原名，并转换周次、节次和截止时间的显示格式。内置术语表未覆盖的标题会尝试浏览器原生翻译。翻译失败时显示原文，无需安装本地服务。
+- 工作页弹窗自动确认默认关闭，仅对本轮可识别的普通课程提示生效。
 - 当前课程 / 全局课程两种范围；全局模式从门户首页逐门处理正规科目。
 - 只处理平台标记为“未完成”的视频课时，已完成的自动跳过。
 - 过期课时默认跳过；课程读不到课时列表、入口打不开时记录原因并继续下一门。
@@ -50,7 +52,7 @@
 
 ### 出勤与完成判定
 
-平台出勤由播放页的在场心跳累计，心跳不包含视频进度；媒体位置只在退出时提交。因此即使视频流没有加载出来，只要播放页保持打开，平台仍会累计出勤时间。脚本据此会在媒体失败时保持页面等待出勤，而不是立刻切走。
+脚本根据平台显示的学习时长发起正常退出。离开播放页后，单元进度会在下一个视频结束后或切换课程前复查。媒体加载失败时页面可能继续等待，实际出勤以平台记录为准。
 
 完成与否只看平台视频列表的完成勾。出现“部分未完成”通常表示有课时过期、未开放，或平台尚未更新勾；运行记录会写明原因。
 
@@ -85,12 +87,14 @@ node --test work/userscript/test.mjs work/extension/test/*.test.mjs
 
 ### What this is
 
-A Tampermonkey userscript for Kyungnam e-Class. It plays unfinished video lessons in order, saves through the platform's own controls, and checks the platform completion checkmark after each save. The interface switches between Chinese, English and Korean.
+A Tampermonkey userscript for Kyungnam e-Class. It plays unfinished video lessons in order, saves through the platform's own controls, and checks progress after the next video or before leaving a course. The interface switches between Chinese, English and Korean.
 
 It does **not** answer quizzes, do assignments, or fake completion. Completion is judged only by the checkmark in the platform video list.
 
 ### Features
 
+- **Translate courses and lessons** keeps the Korean titles alongside translations and formats week numbers, lesson numbers and deadlines. Titles outside the glossary use the browser translator when available. Otherwise the original stays visible. No local service is required.
+- Automatic confirmation is off by default and limited to recognized routine course prompts in the current run’s worker tab.
 - Current-course and all-courses scopes; all-courses mode walks every regular course from the portal home.
 - Plays only lessons marked unfinished by the platform; completed lessons are skipped.
 - Expired lessons are skipped by default. If a course has no readable lesson list or its entry cannot be opened, the reason is recorded and the queue moves on.
@@ -125,7 +129,7 @@ The sidebar also contains a **How to use** page with detailed steps and common q
 
 ### Attendance and completion
 
-The platform accrues attendance from presence heartbeats on the player page; heartbeats carry no video progress, and media position is submitted on exit. So even if the video stream never loads, attendance can still accrue while the page stays open. The script therefore keeps the page open after a media failure instead of leaving immediately.
+Recorded study time triggers the platform exit action. The queue rechecks video progress after the next video or before leaving the course. If media fails, the page may remain open. Only the platform can confirm attendance.
 
 Completion is judged only by the checkmark in the platform video list. "Partly done" usually means some lessons are expired, not yet open, or the platform has not updated the checkmark; the run log gives the reason.
 
@@ -166,6 +170,8 @@ An empty `KY_UPDATE_BASE` produces a clean script with no automatic update URL. 
 
 ### 기능
 
+- **강좌 및 차시 번역**은 한국어 원문을 함께 표시하고 주차, 차시, 마감 일시를 표시 언어에 맞게 바꿉니다. 용어집에 없는 제목은 브라우저 번역을 시도하며 실패하면 원문을 유지합니다. 별도 서비스 설치는 필요 없습니다.
+- 자동 확인은 기본적으로 꺼져 있으며 이번 실행의 작업 탭에서 식별된 일반 강의 확인창에만 적용됩니다.
 - 현재 강좌 / 전체 강좌 범위. 전체 강좌 모드는 포털 홈에서 모든 정규 과목을 차례로 처리합니다.
 - 플랫폼이 미완료로 표시한 차시만 재생하고, 완료된 차시는 건너뜁니다.
 - 만료된 차시는 기본으로 건너뜁니다. 강좌의 차시 목록을 읽을 수 없거나 입구를 열 수 없으면 이유를 기록하고 다음 강좌로 넘어갑니다.
@@ -200,7 +206,7 @@ An empty `KY_UPDATE_BASE` produces a clean script with no automatic update URL. 
 
 ### 출석과 완료 판정
 
-플랫폼 출석은 재생 페이지의 접속 하트비트로 누적되며, 하트비트에는 동영상 진도가 포함되지 않습니다. 미디어 위치는 종료할 때만 전송됩니다. 따라서 동영상 스트림이 로드되지 않아도 페이지가 열려 있으면 출석 시간이 누적될 수 있습니다. 그래서 스크립트는 미디어 오류 후 바로 빠져나가지 않고 페이지를 열어 둡니다.
+플랫폼에 표시된 학습 시간에 따라 정상 종료를 요청합니다. 다음 영상 종료 후 또는 강좌 전환 전에 각 영상의 진도를 다시 확인합니다. 미디어 오류 시 페이지가 열려 있을 수 있으며 실제 출석은 플랫폼 기록을 따릅니다.
 
 완료 여부는 플랫폼 동영상 목록의 완료 표시로만 판단합니다. "일부 미완료"는 보통 만료되었거나 아직 개방되지 않은 차시가 있거나 플랫폼 표시가 아직 갱신되지 않은 경우이며, 실행 기록에 이유가 남습니다.
 
