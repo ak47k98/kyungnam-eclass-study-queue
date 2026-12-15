@@ -20,6 +20,7 @@
 - 工作页弹窗自动确认默认关闭，仅对本轮可识别的普通课程提示生效。
 - 当前课程 / 全局课程两种范围；全局模式从门户首页逐门处理正规科目。
 - 只处理平台标记为“未完成”的视频课时，已完成的自动跳过。
+- 在语言按钮右侧的 **外观** 中选择跟随系统、浅色或深色。油猴会记住选择。
 - 过期课时默认跳过；课程读不到课时列表、入口打不开时记录原因并继续下一门。
 - 界面支持中文 / English / 한국어，可在面板内切换，设置保存在浏览器本地。
 - 内置面向零基础用户的“使用说明”页面。
@@ -72,7 +73,7 @@ https://raw.githubusercontent.com/ak47k98/kyungnam-eclass-study-queue/main/outpu
 
 脚本根据平台显示的学习时长发起正常退出。离开播放页后，单元进度会在下一个视频结束后或切换课程前复查。媒体加载失败时页面可能继续等待，实际出勤以平台记录为准。
 
-完成与否只看平台视频列表的完成勾。出现“部分未完成”通常表示有课时过期、未开放，或平台尚未更新勾；运行记录会写明原因。
+整节课是否完成以平台视频列表的完成勾为准。切课前，队列会重新检查缺少完成勾的课时。仍可学习且进度明确不足的视频最多补播一次。过期课时单独列出，单纯跳过过期课时不会导致“部分未完成”。如仍有未完成项目，请展开运行记录下方的结果查看原因。
 
 ### 构建与测试
 
@@ -115,6 +116,7 @@ It does **not** answer quizzes, do assignments, or fake completion. Completion i
 - Automatic confirmation is off by default and limited to recognized routine course prompts in the current run’s worker tab.
 - Current-course and all-courses scopes; all-courses mode walks every regular course from the portal home.
 - Plays only lessons marked unfinished by the platform; completed lessons are skipped.
+- Choose **System**, **Light**, or **Dark** under **Appearance** beside the language buttons. Tampermonkey remembers your choice.
 - Expired lessons are skipped by default. If a course has no readable lesson list or its entry cannot be opened, the reason is recorded and the queue moves on.
 - Chinese / English / 한국어 interface, switchable in the panel and stored locally.
 - A built-in "How to use" page written for people new to computers.
@@ -167,7 +169,7 @@ The sidebar also contains a **How to use** page with detailed steps and common q
 
 Recorded study time triggers the platform exit action. The queue rechecks video progress after the next video or before leaving the course. If media fails, the page may remain open. Only the platform can confirm attendance.
 
-Completion is judged only by the checkmark in the platform video list. "Partly done" usually means some lessons are expired, not yet open, or the platform has not updated the checkmark; the run log gives the reason.
+The checkmark in the platform video list determines lesson completion. Before leaving a course, the queue rechecks lessons without a checkmark. Eligible videos with confirmed incomplete progress get at most one more attempt. Expired lessons are listed separately and do not cause “Partly done” on their own. Expand the results below the run log for details.
 
 ### Build and test
 
@@ -210,6 +212,7 @@ An empty `KY_UPDATE_BASE` produces a clean script with no automatic update URL. 
 - 자동 확인은 기본적으로 꺼져 있으며 이번 실행의 작업 탭에서 식별된 일반 강의 확인창에만 적용됩니다.
 - 현재 강좌 / 전체 강좌 범위. 전체 강좌 모드는 포털 홈에서 모든 정규 과목을 차례로 처리합니다.
 - 플랫폼이 미완료로 표시한 차시만 재생하고, 완료된 차시는 건너뜁니다.
+- 언어 버튼 옆 **테마**에서 시스템 설정, 라이트, 다크 중 하나를 선택하세요. Tampermonkey가 선택한 테마를 기억합니다.
 - 만료된 차시는 기본으로 건너뜁니다. 강좌의 차시 목록을 읽을 수 없거나 입구를 열 수 없으면 이유를 기록하고 다음 강좌로 넘어갑니다.
 - 중국어 / 영어 / 한국어 인터페이스를 패널에서 전환할 수 있으며 설정은 브라우저에 저장됩니다.
 - 컴퓨터가 익숙하지 않은 사용자를 위한 "사용 안내" 페이지가 내장되어 있습니다.
@@ -262,7 +265,7 @@ Tampermonkey는 설정한 주기에 따라 확인하며 GitHub 캐시로 인해 
 
 플랫폼에 표시된 학습 시간에 따라 정상 종료를 요청합니다. 다음 영상 종료 후 또는 강좌 전환 전에 각 영상의 진도를 다시 확인합니다. 미디어 오류 시 페이지가 열려 있을 수 있으며 실제 출석은 플랫폼 기록을 따릅니다.
 
-완료 여부는 플랫폼 동영상 목록의 완료 표시로만 판단합니다. "일부 미완료"는 보통 만료되었거나 아직 개방되지 않은 차시가 있거나 플랫폼 표시가 아직 갱신되지 않은 경우이며, 실행 기록에 이유가 남습니다.
+차시 완료 여부는 플랫폼 동영상 목록의 완료 표시를 기준으로 판단합니다. 강좌를 전환하기 전에 완료 표시가 없는 차시를 다시 확인합니다. 수강 가능하고 진도가 부족한 것으로 확인된 영상만 최대 한 번 더 재생합니다. 만료된 차시는 별도로 표시하며 만료된 차시만 남아 있으면 “일부 미완료”로 처리하지 않습니다. 자세한 사유는 실행 기록 아래의 결과를 펼쳐 확인하세요.
 
 ### 빌드와 테스트
 
