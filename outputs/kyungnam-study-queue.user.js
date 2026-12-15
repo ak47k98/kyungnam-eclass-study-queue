@@ -7,7 +7,7 @@
 // @author       ak47k98
 // @homepageURL  https://github.com/ak47k98/kyungnam-eclass-study-queue
 // @supportURL   https://github.com/ak47k98/kyungnam-eclass-study-queue/issues
-// @version      0.4.7
+// @version      0.4.10
 // @description  仅播放未完成视频；当前/全局课程切换；界面支持中文/English/한국어；异常时尽量保存并继续，倍速不保证缩短平台认可时长。
 // @description:zh-CN 管理庆南大学 e-Class 未完成视频，按顺序自动播放，翻译课程和小节标题并核对学习进度。
 // @description:en Queue and automatically play unfinished Kyungnam University e-Class videos, translate course and lesson titles, and review progress.
@@ -252,10 +252,10 @@ function installPlaybackController(config) {
     send('MEDIA_RETRY',{message:kind==='stall'?'媒体停滞，正在重新加载原播放器一次。':'媒体加载失败，正在重新加载原播放器重试。'});
     return true;
   };
-  const nudge=()=>{
+  const nudge=(interrupted=false)=>{
     if(!video||stopped||stallNudges>=1)return false;
     stallNudges++;lastMove=Date.now();lastTime=video.currentTime;lastSentAt=0;
-    send('MEDIA_RETRY',{message:'媒体 45 秒没有推进，正在先重试播放。'});
+    send('MEDIA_RETRY',{message:interrupted?'播放中断，正在重试。':'媒体 45 秒没有推进，正在先重试播放。'});
     try{
       const playing=video;
       Promise.resolve(playing.play()).catch(error=>failed(error,playing));
@@ -266,6 +266,11 @@ function installPlaybackController(config) {
   const failed=(error,source)=>{
     if(stopped||(source&&source!==video))return;
     if(error.name==='NotAllowedError'){send('MEDIA_ERROR',{message:'浏览器阻止自动播放，请手动开始后重新运行。',fatal:true});cleanup();return;}
+    // A background interruption can reject play() even when the stream is healthy.
+    if(error.name==='AbortError'&&source){
+      if(nudge(true))return;
+      if(recover('stall'))return;
+    }
     if(error.mediaStall&&nudge())return;
     if(error.name==='NotSupportedError'||error.mediaLoad||error.mediaStall){if(recover(error.mediaStall?'stall':'load'))return;}
     send('MEDIA_ERROR',{message:error.message});cleanup();
@@ -328,11 +333,11 @@ function installPlaybackController(config) {
 }
 
 
-const KY_VERSION="0.4.7";
+const KY_VERSION="0.4.10";
 
-const KY_HTML="\n  <aside class=\"sidebar\"><a class=\"brand\" href=\"dashboard.html\"><span class=\"brand-icon\">e</span><span data-ky=\"brand\">学习队列</span></a><span class=\"university\">KYUNGNAM UNIVERSITY</span><nav><button type=\"button\" class=\"nav-active\" id=\"nav-queue\" aria-pressed=\"true\"><span class=\"nav-icon\">▤</span><span data-ky=\"nav\">课程与队列</span></button><button type=\"button\" id=\"nav-help\" aria-pressed=\"false\"><span class=\"nav-icon\">?</span><span data-ky=\"nav.help\">使用说明</span></button></nav><div class=\"sidebar-footer\"><span class=\"dot\"></span><span id=\"sidebar-footer-text\" data-ky=\"sidebar.normal\">正式模式 · 按所选范围运行</span></div></aside>\n  <main>\n    <div id=\"view-queue\">\n    <header><div><p class=\"eyebrow\">E-CLASS / LEARNING QUEUE</p><h1 data-ky=\"hero.title\">把未完成的课时，排清楚。</h1><p class=\"subtitle\" data-ky=\"hero.subtitle\">依据平台的视频完成勾筛选，已完成的课时自动跳过。</p></div><span class=\"chip\" id=\"source\">待连接</span></header>\n    <div class=\"notice\" role=\"status\" id=\"message\">自动跳过过期课时，默认静音连续播放其余未完成视频。完整播放与保存仍待核实，倍速不能保证缩短平台认可时间。</div>\n    <section class=\"connection\"><span data-ky=\"connection.note\">在原课程页面读取；运行时新建一个油猴工作窗口。</span><div class=\"lang-switch\" role=\"group\" aria-label=\"语言\"><button type=\"button\" id=\"lang-zh\">中文</button><button type=\"button\" id=\"lang-en\">English</button><button type=\"button\" id=\"lang-ko\">한국어</button></div></section>\n    <section class=\"controls\" aria-label=\"运行设置\">\n      <div><span class=\"label\" data-ky=\"scope.label\">运行范围</span><div class=\"segments\" role=\"group\" aria-label=\"运行范围\"><button class=\"selected\" id=\"current\" aria-pressed=\"true\" data-ky=\"scope.current\">仅当前课程</button><button id=\"global\" aria-pressed=\"false\" data-ky=\"scope.global\">全局课程</button></div><p id=\"scope-note\">正式范围：当前课程。</p></div>\n      <div class=\"rate\"><div class=\"label\"><label for=\"rate\" data-ky=\"rate.label\">期望播放速度</label><output id=\"rate-label\" for=\"rate\" aria-label=\"已选择的期望倍速\">1×</output></div><input type=\"range\" id=\"rate\" min=\"1\" max=\"16\" step=\"1\" value=\"1\"><span class=\"rate-ticks\"><span>1×</span><span>8×</span><span>16×</span></span></div>\n      <div class=\"actions\"><button id=\"scan\" class=\"secondary\" data-ky=\"action.scan\">读取所选范围</button><button id=\"start\" disabled class=\"primary\" data-ky=\"action.start\">开始队列</button><button id=\"stop\" disabled class=\"secondary\" data-ky=\"action.stop\">停止并保存</button><button id=\"reset\" disabled class=\"secondary\" data-ky=\"action.reset\">强制重置</button></div>\n    </section>\n    <section class=\"stats\" aria-label=\"课程概况\"><div><span data-ky=\"stats.total\">视频课时</span><strong id=\"total\">—</strong></div><div><span data-ky=\"stats.completed\">已完成</span><strong id=\"completed\">—</strong></div><div><span data-ky=\"stats.pending\">待完成</span><strong id=\"pending\">—</strong></div><div><span data-ky=\"stats.actual\">实际播放速度</span><strong id=\"actual-rate\" class=\"unverified\">尚未播放</strong></div></section>\n    <section id=\"catalog\" class=\"catalog\" aria-label=\"课程完成概况\"></section>\n    <section class=\"course-panel\"><div class=\"course-heading\"><div><span id=\"course-badge\" class=\"chip subtle\">—</span><h2 id=\"course-title\">等待读取课程</h2><p data-ky=\"course.standard\">完成标准：视频列表的完成勾</p></div><span id=\"queue-count\" class=\"queue-count\"></span></div><div id=\"lessons\" aria-live=\"polite\"></div><div id=\"empty\" hidden data-ky=\"course.empty\">该课程没有可播放的未完成课时。请核对未开放或未知状态。</div></section>\n    <section class=\"run-panel\"><h2 data-ky=\"run.title\">运行记录</h2><p id=\"run-status\">未运行</p><ol id=\"run-log\"></ol></section>\n    <footer data-ky=\"footer\">1–16× 为期望媒体速度，尚未实测高倍速。平台要求足额学习时长，必要时会真实重复播放；每次保存后核对平台进度。媒体未加载、登录验证或保存异常时停止。请勿在队列运行期间切换其他 LMS 课程。</footer>\n    </div>\n    <div id=\"view-help\" hidden>\n      <header><div><p data-ky=\"help.eyebrow\" class=\"eyebrow\">E-CLASS / 学习队列</p><h1 data-ky=\"help.title\">使用说明</h1><p data-ky=\"help.subtitle\" class=\"subtitle\">先选一门课或全部正规课程，再读取课时并开始播放。</p></div><button data-ky=\"help.back\" type=\"button\" id=\"help-back\" class=\"secondary\">返回课程与队列</button></header>\n      <article class=\"help\">\n        <section><h2 data-ky=\"help.quick\">从哪里开始？</h2><dl class=\"help-faq\">\n          <dt data-ky=\"help.one\">只学一门课</dt><dd data-ky=\"help.choose\">在 e-Class 首页点击想学习的课程。看到这门课的课时列表后，打开学习队列，选择“仅当前课程”。</dd>\n          <dt data-ky=\"help.all\">学习全部正规课程</dt><dd data-ky=\"help.portal\">从 e-Class 门户首页打开学习队列，选择“全局课程”。队列会按顺序处理门户上的正规课程。</dd>\n        </dl></section>\n        <section><h2 data-ky=\"help.launch\">选好范围后</h2><ol><li data-ky=\"help.return\">点“返回课程与队列”，确认上方的运行范围。</li><li data-ky=\"help.scan\">点“读取所选范围”，核对课程名和可加入队列的节数。读取只列出课时，不会开始播放。</li><li data-ky=\"help.start\">点“开始队列”。新标签页负责播放，原标签页显示进度和运行记录。</li></ol></section>\n        <section><h2 data-ky=\"help.list\">看懂课时列表</h2><dl class=\"help-faq\">\n          <dt data-ky=\"help.counts\">为什么有 6 节未完成，却只排了 5 节？</dt><dd data-ky=\"help.countsBody\">“未完成”包括已过期和暂未开放的课时。比如有 1 节过期，剩下 5 节都已开放，队列就只播放这 5 节。点课程卡片只会切换查看的列表，运行范围仍由上方选项决定。</dd>\n          <dt data-ky=\"help.translate\">怎样看懂韩文课名和截止时间？</dt><dd data-ky=\"help.translateBody\">选择中文或 English，再点“翻译课程与小节”。译名旁保留韩文原名，周次、节次和截止时间也会换成所选语言，时区不变。未识别的标题会保留原文。</dd>\n        </dl></section>\n        <section><h2 data-ky=\"help.play\">播放与弹窗</h2><dl class=\"help-faq\">\n          <dt data-ky=\"help.rate\">倍速会缩短出勤要求吗？</dt><dd data-ky=\"help.rateBody\">1–16× 是期望播放速度。请看面板的实际倍速和平台记录的学习时长。视频播完后，如果平台记录还没达到要求，队列可能继续等待。</dd>\n          <dt data-ky=\"help.dialogs\">要打开“自动确认工作页弹窗”吗？</dt><dd data-ky=\"help.dialogsBody\">可以保持关闭。开启后仅本轮工作页会自动确认可识别的普通课程提示。遇到登录、身份验证或其他设备提示，请切回播放页亲自处理。确认弹窗不代表保存成功。</dd>\n        </dl></section>\n        <section><h2 data-ky=\"help.during\">运行期间注意事项</h2><div data-ky=\"help.tip\" class=\"help-tip\">运行时请保留两个标签页，不要在其他标签页切换 e-Class 课程。想提前结束，请在原面板点“停止并保存”。</div></section>\n        <section><h2 data-ky=\"help.results\">停止与核验</h2><dl class=\"help-faq\">\n          <dt data-ky=\"help.stop\">怎样提前结束？</dt><dd data-ky=\"help.stopBody\">点一次“停止并保存”，等“运行记录”显示结果再关页。如果显示“保存未确认”或“记录未增加”，请回到平台刷新原课时，核对累计时长。</dd>\n          <dt data-ky=\"help.pending\">为什么已播放下一节，上一节还在“待核验”？</dt><dd data-ky=\"help.pendingBody\">平台更新进度需要时间。上一视频通常在下一视频结束后复查，剩余项目在切课前或队列结束时复查。展开“运行记录”下方的结果可看单元明细。整节课是否完成，以平台列表的完成勾为准。</dd>\n          <dt data-ky=\"help.partial\">“部分未完成”该怎么处理？</dt><dd data-ky=\"help.partialBody\">查看运行记录中跳过的原因。过期课时会跳过，未开放的等开放后再读。对仍未完成或读不到的项目，先刷新平台核对，再重新读取所选范围。</dd>\n        </dl></section>\n        <section><h2 data-ky=\"help.trouble\">遇到问题</h2><dl class=\"help-faq\">\n          <dt data-ky=\"help.empty\">没有读到课时</dt><dd data-ky=\"help.emptyBody\">确认当前打开的是课程首页，等课时列表加载完整，再点“读取所选范围”。如果还在视频播放页，请先用平台的结束按钮退出。</dd>\n          <dt data-ky=\"help.stuck\">播放卡住或视频没加载</dt><dd data-ky=\"help.stuckBody\">切回播放页，查看是否有弹窗、自动播放限制或后台节电暂停。保持播放页在前台，检查网络和实际播放状态。页面开着不保证平台会计时。</dd>\n          <dt data-ky=\"help.reset\">停止后一直没有响应</dt><dd data-ky=\"help.resetBody\">先等约 1 分钟。仍无响应时，再用“强制重置”放弃本轮。它不会再次尝试保存。关闭残留的工作页，核对平台记录后再启动。</dd>\n        </dl></section>\n      </article>\n    </div>\n  </main>";
+const KY_HTML="\n  <aside class=\"sidebar\"><a class=\"brand\" href=\"dashboard.html\"><span class=\"brand-icon\">e</span><span data-ky=\"brand\">学习队列</span></a><span class=\"university\">KYUNGNAM UNIVERSITY</span><nav><button type=\"button\" class=\"nav-active\" id=\"nav-queue\" aria-pressed=\"true\"><span class=\"nav-icon\">▤</span><span data-ky=\"nav\">课程与队列</span></button><button type=\"button\" id=\"nav-help\" aria-pressed=\"false\"><span class=\"nav-icon\">?</span><span data-ky=\"nav.help\">使用说明</span></button></nav><div class=\"sidebar-footer\"><span class=\"dot\"></span><span id=\"sidebar-footer-text\" data-ky=\"sidebar.normal\">正式模式 · 按所选范围运行</span></div></aside>\n  <main>\n    <div id=\"view-queue\">\n    <header><div><p class=\"eyebrow\">E-CLASS / LEARNING QUEUE</p><h1 data-ky=\"hero.title\">把未完成的课时，排清楚。</h1><p class=\"subtitle\" data-ky=\"hero.subtitle\">依据平台的视频完成勾筛选，已完成的课时自动跳过。</p></div><span class=\"chip\" id=\"source\">待连接</span></header>\n    <div class=\"notice\" role=\"status\" id=\"message\">自动跳过过期课时，默认静音连续播放其余未完成视频。完整播放与保存仍待核实，倍速不能保证缩短平台认可时间。</div>\n    <section class=\"connection\"><span data-ky=\"connection.note\">在原课程页面读取；运行时新建一个油猴工作窗口。</span><div class=\"lang-switch\" role=\"group\" aria-label=\"语言\"><button type=\"button\" id=\"lang-zh\">中文</button><button type=\"button\" id=\"lang-en\">English</button><button type=\"button\" id=\"lang-ko\">한국어</button></div><label class=\"theme-picker\"><span data-ky=\"theme.label\">外观</span><select id=\"ky-theme\"><option value=\"system\" data-ky=\"theme.system\">跟随系统</option><option value=\"light\" data-ky=\"theme.light\">浅色</option><option value=\"dark\" data-ky=\"theme.dark\">深色</option></select></label></section>\n    <section class=\"controls\" aria-label=\"运行设置\">\n      <div><span class=\"label\" data-ky=\"scope.label\">运行范围</span><div class=\"segments\" role=\"group\" aria-label=\"运行范围\"><button class=\"selected\" id=\"current\" aria-pressed=\"true\" data-ky=\"scope.current\">仅当前课程</button><button id=\"global\" aria-pressed=\"false\" data-ky=\"scope.global\">全局课程</button></div><p id=\"scope-note\">正式范围：当前课程。</p></div>\n      <div class=\"rate\"><div class=\"label\"><label for=\"rate\" data-ky=\"rate.label\">期望播放速度</label><output id=\"rate-label\" for=\"rate\" aria-label=\"已选择的期望倍速\">1×</output></div><input type=\"range\" id=\"rate\" min=\"1\" max=\"16\" step=\"1\" value=\"1\"><span class=\"rate-ticks\"><span>1×</span><span>8×</span><span>16×</span></span></div>\n      <div class=\"actions\"><button id=\"scan\" class=\"secondary\" data-ky=\"action.scan\">读取所选范围</button><button id=\"start\" disabled class=\"primary\" data-ky=\"action.start\">开始队列</button><button id=\"stop\" disabled class=\"secondary\" data-ky=\"action.stop\">停止并保存</button><button id=\"reset\" disabled class=\"secondary\" data-ky=\"action.reset\">强制重置</button></div>\n    </section>\n    <section class=\"stats\" aria-label=\"课程概况\"><div><span data-ky=\"stats.total\">视频课时</span><strong id=\"total\">—</strong></div><div><span data-ky=\"stats.completed\">已完成</span><strong id=\"completed\">—</strong></div><div><span data-ky=\"stats.pending\">待完成</span><strong id=\"pending\">—</strong></div><div><span data-ky=\"stats.actual\">实际播放速度</span><strong id=\"actual-rate\" class=\"unverified\">尚未播放</strong></div></section>\n    <section id=\"catalog\" class=\"catalog\" aria-label=\"课程完成概况\"></section>\n    <section class=\"course-panel\"><div class=\"course-heading\"><div><span id=\"course-badge\" class=\"chip subtle\">—</span><h2 id=\"course-title\">等待读取课程</h2><p data-ky=\"course.standard\">完成标准：视频列表的完成勾</p></div><span id=\"queue-count\" class=\"queue-count\"></span></div><div id=\"lessons\" aria-live=\"polite\"></div><div id=\"empty\" hidden data-ky=\"course.empty\">该课程没有可播放的未完成课时。请核对未开放或未知状态。</div></section>\n    <section class=\"run-panel\"><h2 data-ky=\"run.title\">运行记录</h2><p id=\"run-status\">未运行</p><ol id=\"run-log\"></ol></section>\n    <footer data-ky=\"footer\">1–16× 为期望媒体速度，尚未实测高倍速。平台要求足额学习时长，必要时会真实重复播放；每次保存后核对平台进度。媒体未加载、登录验证或保存异常时停止。请勿在队列运行期间切换其他 LMS 课程。</footer>\n    </div>\n    <div id=\"view-help\" hidden>\n      <header><div><p data-ky=\"help.eyebrow\" class=\"eyebrow\">E-CLASS / 学习队列</p><h1 data-ky=\"help.title\">使用说明</h1><p data-ky=\"help.subtitle\" class=\"subtitle\">先选一门课或全部正规课程，再读取课时并开始播放。</p></div><button data-ky=\"help.back\" type=\"button\" id=\"help-back\" class=\"secondary\">返回课程与队列</button></header>\n      <article class=\"help\">\n        <section><h2 data-ky=\"help.quick\">从哪里开始？</h2><dl class=\"help-faq\">\n          <dt data-ky=\"help.one\">只学一门课</dt><dd data-ky=\"help.choose\">在 e-Class 首页点击想学习的课程。看到这门课的课时列表后，打开学习队列，选择“仅当前课程”。</dd>\n          <dt data-ky=\"help.all\">学习全部正规课程</dt><dd data-ky=\"help.portal\">从 e-Class 门户首页打开学习队列，选择“全局课程”。队列会按顺序处理门户上的正规课程。</dd>\n        </dl></section>\n        <section><h2 data-ky=\"help.launch\">选好范围后</h2><ol><li data-ky=\"help.return\">点“返回课程与队列”，确认上方的运行范围。</li><li data-ky=\"help.scan\">点“读取所选范围”，核对课程名和可加入队列的节数。读取只列出课时，不会开始播放。</li><li data-ky=\"help.start\">点“开始队列”。新标签页负责播放，原标签页显示进度和运行记录。</li></ol></section>\n        <section><h2 data-ky=\"help.list\">看懂课时列表</h2><dl class=\"help-faq\">\n          <dt data-ky=\"help.counts\">为什么有 6 节未完成，却只排了 5 节？</dt><dd data-ky=\"help.countsBody\">“未完成”包括已过期和暂未开放的课时。比如有 1 节过期，剩下 5 节都已开放，队列就只播放这 5 节。点课程卡片只会切换查看的列表，运行范围仍由上方选项决定。</dd>\n          <dt data-ky=\"help.translate\">怎样看懂韩文课名和截止时间？</dt><dd data-ky=\"help.translateBody\">选择中文或 English，再点“翻译课程与小节”。译名旁保留韩文原名，周次、节次和截止时间也会换成所选语言，时区不变。未识别的标题会保留原文。</dd>\n        </dl></section>\n        <section><h2 data-ky=\"help.play\">播放与弹窗</h2><dl class=\"help-faq\">\n          <dt data-ky=\"help.rate\">倍速会缩短出勤要求吗？</dt><dd data-ky=\"help.rateBody\">1–16× 是期望播放速度。请看面板的实际倍速和平台记录的学习时长。视频播完后，如果平台记录还没达到要求，队列可能继续等待。</dd>\n          <dt data-ky=\"help.dialogs\">要打开“自动确认工作页弹窗”吗？</dt><dd data-ky=\"help.dialogsBody\">可以保持关闭。开启后仅本轮工作页会自动确认可识别的普通课程提示。遇到登录、身份验证或其他设备提示，请切回播放页亲自处理。确认弹窗不代表保存成功。</dd>\n        </dl></section>\n        <section><h2 data-ky=\"help.during\">运行期间注意事项</h2><div data-ky=\"help.tip\" class=\"help-tip\">运行时请保留两个标签页，不要在其他标签页切换 e-Class 课程。想提前结束，请在原面板点“停止并保存”。</div></section>\n        <section><h2 data-ky=\"help.results\">停止与核验</h2><dl class=\"help-faq\">\n          <dt data-ky=\"help.stop\">怎样提前结束？</dt><dd data-ky=\"help.stopBody\">点一次“停止并保存”，等“运行记录”显示结果再关页。如果显示“保存未确认”或“记录未增加”，请回到平台刷新原课时，核对累计时长。</dd>\n          <dt data-ky=\"help.pending\">为什么已播放下一节，上一节还在“待核验”？</dt><dd data-ky=\"help.pendingBody\">平台更新进度需要时间。上一视频通常在下一视频结束后复查，剩余项目在切课前或队列结束时复查。展开“运行记录”下方的结果可看单元明细。整节课是否完成，以平台列表的完成勾为准。</dd>\n          <dt data-ky=\"help.partial\">“部分未完成”该怎么处理？</dt><dd data-ky=\"help.partialBody\">查看运行记录中跳过的原因。过期课时会跳过，未开放的等开放后再读。对仍未完成或读不到的项目，先刷新平台核对，再重新读取所选范围。</dd>\n        </dl></section>\n        <section><h2 data-ky=\"help.trouble\">遇到问题</h2><dl class=\"help-faq\">\n          <dt data-ky=\"help.empty\">没有读到课时</dt><dd data-ky=\"help.emptyBody\">确认当前打开的是课程首页，等课时列表加载完整，再点“读取所选范围”。如果还在视频播放页，请先用平台的结束按钮退出。</dd>\n          <dt data-ky=\"help.stuck\">播放卡住或视频没加载</dt><dd data-ky=\"help.stuckBody\">切回播放页，查看是否有弹窗、自动播放限制或后台节电暂停。保持播放页在前台，检查网络和实际播放状态。页面开着不保证平台会计时。</dd>\n          <dt data-ky=\"help.reset\">停止后一直没有响应</dt><dd data-ky=\"help.resetBody\">先等约 1 分钟。仍无响应时，再用“强制重置”放弃本轮。它不会再次尝试保存。关闭残留的工作页，核对平台记录后再启动。</dd>\n        </dl></section>\n      </article>\n    </div>\n  </main>";
 
-const KY_CSS=":host{color-scheme:light;font-family:Inter,\"Noto Sans CJK SC\",\"Microsoft YaHei\",system-ui,sans-serif;color:#172e2b;background:#f4f6f4;font-synthesis:none}*{box-sizing:border-box}body{margin:0;display:flex;min-height:100vh}button,input{font:inherit}button{cursor:pointer;border:0;border-radius:8px;font-size:13px}button:focus-visible,a:focus-visible,input:focus-visible{outline:3px solid #d8a648;outline-offset:3px}button:disabled{cursor:not-allowed;opacity:.48}.sidebar{position:fixed;width:212px;inset:0 auto 0 0;background:#123b34;color:#edf4ef;padding:36px 24px;display:flex;flex-direction:column}.brand{display:flex;align-items:center;gap:12px;color:inherit;text-decoration:none;font-size:20px;font-weight:700}.brand-icon{background:#d4e6ba;color:#173e32;border-radius:10px;width:35px;height:35px;display:grid;place-items:center;font:italic 700 28px Georgia}.university{font-size:9px;letter-spacing:1.8px;margin-top:20px;color:#9eb9ae}.sidebar nav{margin-top:55px}.nav-active{display:block;background:#254c43;border-radius:8px;padding:14px;font-size:13px}.sidebar-footer{margin-top:auto;font-size:11px;color:#b6cabf;white-space:nowrap}.dot{display:inline-block;background:#c9dda9;width:6px;height:6px;border-radius:50%;margin-right:5px}main{margin-left:212px;padding:44px 42px;width:calc(100% - 212px);max-width:1510px}header{display:flex;justify-content:space-between;align-items:flex-start;margin-bottom:26px}.eyebrow{font-size:10px;letter-spacing:2.2px;font-weight:700;color:#698178;margin:0 0 12px}h1{font-size:29px;line-height:1.4;margin:0;font-weight:650;letter-spacing:-.7px}.subtitle{font-size:13px;color:#71817a;margin:12px 0 0}.chip{font-size:11px;border:1px solid #cedbd1;border-radius:20px;padding:7px 12px;display:inline-block;white-space:nowrap;color:#446958}.notice{padding:13px 17px;border:1px solid #e3d7b4;background:#fbf6e8;color:#76613b;border-radius:9px;font-size:12px;line-height:1.65;margin-bottom:22px}.controls{display:grid;grid-template-columns:1.2fr 1fr auto;align-items:center;gap:30px;background:white;padding:23px;border:1px solid #e0e6df;border-radius:12px}.label{display:block;font-size:12px;font-weight:600;margin-bottom:11px}.segments{display:flex;border-radius:8px;padding:3px;background:#eef2ed;max-width:235px}.segments button{padding:10px 16px;flex:1;white-space:nowrap;background:transparent;color:#6b7d73}.segments button.selected{background:white;color:#173f32;box-shadow:0 1px 4px #183d3212;font-weight:650}.controls p{margin:9px 0 0;font-size:10px;color:#7b897e}.rate{display:block}.rate .label{display:flex;justify-content:space-between}.rate output{font-size:18px;color:#2a6049}.rate input{width:100%;accent-color:#35694e}.rate-ticks{display:flex;justify-content:space-between;font-size:10px;color:#87948b}.actions{display:flex;flex-direction:column;gap:9px;min-width:150px}.primary{padding:12px 20px;background:#1f5640;color:white}.secondary{padding:11px 20px;border:1px solid #d5dfd3;background:white;color:#335b44}.stats{display:grid;grid-template-columns:repeat(4,1fr);gap:17px;margin:22px 0}.stats>div{padding:20px 24px;background:#fff;border-radius:10px;border:1px solid #e1e7df}.stats span{display:block;color:#7c8b80;font-size:11px}.stats strong{display:block;font-size:31px;font-weight:550;margin-top:10px;font-variant-numeric:tabular-nums}.stats .unverified{font-size:17px;color:#98753c;margin-top:20px}.course-panel{border-radius:12px;border:1px solid #e0e6df;background:#fff;overflow:hidden}.course-heading{padding:23px;display:flex;align-items:center;justify-content:space-between;border-bottom:1px solid #e8ece6;gap:20px}.subtle{border:0;background:#f0f4ed;font-size:10px;padding:5px 9px}.course-heading h2{font-size:15px;line-height:1.7;margin:10px 0 5px;font-weight:600;max-width:700px}.course-heading p{font-size:11px;color:#7a897e;margin:0}.queue-count{white-space:nowrap;font-size:12px;color:#467053}.lesson{display:grid;grid-template-columns:40px minmax(200px,1fr) 110px 155px;gap:16px;align-items:center;padding:17px 24px;border-bottom:1px solid #eef1eb}.lesson:last-child{border:0}.ordinal{font-size:12px;color:#92a08e;font-variant-numeric:tabular-nums}.lesson h3{margin:0 0 6px;font-size:13px;font-weight:500;overflow-wrap:anywhere}.lesson small{font-size:10px;color:#829080}.duration{font-size:12px;color:#5f7564;font-variant-numeric:tabular-nums}.deadline{font-size:11px;color:#71816f}.expired{color:#a87644}.badge{font-size:9px;border-radius:4px;background:#f5eee0;color:#8d6938;padding:3px 6px;margin-left:8px;white-space:nowrap}footer{font-size:10px;color:#8a978b;padding:20px 0;line-height:1.8}#empty{padding:30px;color:#5c7764;font-size:14px}@media(max-width:1100px){.sidebar{width:170px;padding:30px 18px}main{margin-left:170px;width:calc(100% - 170px);padding:30px 25px}.controls{grid-template-columns:1fr 1fr;gap:20px}.actions{grid-column:1/-1;flex-direction:row;justify-content:flex-end}.lesson{grid-template-columns:24px minmax(180px,1fr) 80px 130px;gap:10px}.stats>div{padding:16px}.sidebar-footer{font-size:9px}}@media(max-width:720px){.sidebar{display:none}main{margin:0;width:100%;padding:24px 16px}h1{font-size:23px}header{gap:15px}.controls{grid-template-columns:1fr}.actions{grid-column:auto;justify-content:stretch}.actions button{flex:1}.stats{grid-template-columns:1fr 1fr;gap:10px}.lesson{grid-template-columns:22px 1fr 68px}.deadline{grid-column:2/-1}.course-heading{padding:18px}.course-heading h2{font-size:13px}.lesson{padding:15px 18px}}\n\n.connection {display:flex;align-items:center;gap:14px;margin:0 0 22px;font-size:12px;flex-wrap:wrap;color:#69806e}\n.connection select {border:1px solid #d7e1d5;border-radius:7px;padding:9px;max-width:440px;background:#fff;color:#335b44;font:inherit}\n.test-lock {display:flex;align-items:center;gap:7px;margin-left:auto;font-size:11px}\n.test-lock input {accent-color:#35694e}\n.catalog {display:flex;gap:12px;flex-wrap:wrap;margin-bottom:18px}\n.catalog-item {display:flex;flex-direction:column;align-items:flex-start;gap:8px;border:1px solid #dce5d7;background:white;padding:14px;max-width:360px;text-align:left;color:#355b41}\n.catalog-item small {color:#84917d;font-size:10px}\n.catalog-item:disabled {opacity:.7;cursor:default}\n.run-panel {border:1px solid #e0e6df;border-radius:10px;background:#fff;margin-top:22px;padding:20px 24px}\n.run-panel h2 {font-size:14px;margin:0 0 12px;font-weight:600}\n#run-status {font-size:12px;color:#56764e;line-height:1.8}\n#run-log {font-size:11px;color:#7e8f75;padding-left:20px;line-height:2}\n@media(max-width:720px){.connection select{width:100%;max-width:100%}.test-lock{margin-left:0}.actions{flex-wrap:wrap}}\n.sidebar nav button{display:flex;align-items:center;gap:9px;width:100%;background:transparent;color:inherit;padding:14px;border-radius:8px;font-size:13px;text-align:left;margin-bottom:6px}\n.sidebar nav button:hover{background:#1b463c}\n.sidebar nav button.nav-active{background:#254c43}\n.nav-icon{width:14px;color:#c9dda9}\n.help{display:grid;gap:14px;max-width:920px}\n.help section{background:#fff;border:1px solid #e0e6df;border-radius:12px;padding:22px 24px}\n.help h2{font-size:15px;margin:0 0 12px;font-weight:650}\n.help p,.help li,.help dd{font-size:13px;line-height:1.9;color:#4e6557}\n.help p{margin:0}\n.help ol,.help ul{margin:0;padding-left:22px}\n.help li{margin:5px 0}\n.help-tip{border-left:3px solid #d8a648;background:#fbf6e8;padding:12px 15px;border-radius:6px;font-size:12px;line-height:1.8;color:#76613b}\n.help-faq{display:grid;gap:12px;margin:0}\n.help-faq dt{font-size:13px;font-weight:650;color:#2d5943}\n.help-faq dd{margin:3px 0 0}\n\n.ky-panel[hidden]{display:none}.ky-panel{position:fixed;inset:0;z-index:2147483647;overflow:auto;background:#f4f6f4;color:#172e2b}.ky-layout{display:flex;min-height:100vh}.ky-close{position:fixed;right:18px;top:8px;z-index:2147483647;background:#1f5640;color:white;padding:7px 12px}.ky-float{position:fixed;right:22px;bottom:24px;z-index:2147483646;background:#1f5640;color:white;border:1px solid #82a27e;box-shadow:0 4px 18px #0002;padding:13px 19px;border-radius:24px;font-size:13px;cursor:pointer}.sidebar a{pointer-events:none}.lang-switch{display:flex;gap:6px;margin-left:8px}.lang-switch button{border:1px solid #d7e1d5;background:#fff;color:#335b44;border-radius:7px;padding:7px 10px;font:inherit;font-size:11px;cursor:pointer}.lang-switch button.selected{background:#1f5640;border-color:#1f5640;color:#fff}";
+const KY_CSS=":host{color-scheme:light;font-family:Inter,\"Noto Sans CJK SC\",\"Microsoft YaHei\",system-ui,sans-serif;color:#172e2b;background:#f4f6f4;font-synthesis:none}*{box-sizing:border-box}body{margin:0;display:flex;min-height:100vh}button,input{font:inherit}button{cursor:pointer;border:0;border-radius:8px;font-size:13px}button:focus-visible,a:focus-visible,input:focus-visible{outline:3px solid #d8a648;outline-offset:3px}button:disabled{cursor:not-allowed;opacity:.48}.sidebar{position:fixed;width:212px;inset:0 auto 0 0;background:#123b34;color:#edf4ef;padding:36px 24px;display:flex;flex-direction:column}.brand{display:flex;align-items:center;gap:12px;color:inherit;text-decoration:none;font-size:20px;font-weight:700}.brand-icon{background:#d4e6ba;color:#173e32;border-radius:10px;width:35px;height:35px;display:grid;place-items:center;font:italic 700 28px Georgia}.university{font-size:9px;letter-spacing:1.8px;margin-top:20px;color:#9eb9ae}.sidebar nav{margin-top:55px}.nav-active{display:block;background:#254c43;border-radius:8px;padding:14px;font-size:13px}.sidebar-footer{margin-top:auto;font-size:11px;color:#b6cabf;white-space:nowrap}.dot{display:inline-block;background:#c9dda9;width:6px;height:6px;border-radius:50%;margin-right:5px}main{margin-left:212px;padding:44px 42px;width:calc(100% - 212px);max-width:1510px}header{display:flex;justify-content:space-between;align-items:flex-start;margin-bottom:26px}.eyebrow{font-size:10px;letter-spacing:2.2px;font-weight:700;color:#698178;margin:0 0 12px}h1{font-size:29px;line-height:1.4;margin:0;font-weight:650;letter-spacing:-.7px}.subtitle{font-size:13px;color:#71817a;margin:12px 0 0}.chip{font-size:11px;border:1px solid #cedbd1;border-radius:20px;padding:7px 12px;display:inline-block;white-space:nowrap;color:#446958}.notice{padding:13px 17px;border:1px solid #e3d7b4;background:#fbf6e8;color:#76613b;border-radius:9px;font-size:12px;line-height:1.65;margin-bottom:22px}.controls{display:grid;grid-template-columns:1.2fr 1fr auto;align-items:center;gap:30px;background:white;padding:23px;border:1px solid #e0e6df;border-radius:12px}.label{display:block;font-size:12px;font-weight:600;margin-bottom:11px}.segments{display:flex;border-radius:8px;padding:3px;background:#eef2ed;max-width:235px}.segments button{padding:10px 16px;flex:1;white-space:nowrap;background:transparent;color:#6b7d73}.segments button.selected{background:white;color:#173f32;box-shadow:0 1px 4px #183d3212;font-weight:650}.controls p{margin:9px 0 0;font-size:10px;color:#7b897e}.rate{display:block}.rate .label{display:flex;justify-content:space-between}.rate output{font-size:18px;color:#2a6049}.rate input{width:100%;accent-color:#35694e}.rate-ticks{display:flex;justify-content:space-between;font-size:10px;color:#87948b}.actions{display:flex;flex-direction:column;gap:9px;min-width:150px}.primary{padding:12px 20px;background:#1f5640;color:white}.secondary{padding:11px 20px;border:1px solid #d5dfd3;background:white;color:#335b44}.stats{display:grid;grid-template-columns:repeat(4,1fr);gap:17px;margin:22px 0}.stats>div{padding:20px 24px;background:#fff;border-radius:10px;border:1px solid #e1e7df}.stats span{display:block;color:#7c8b80;font-size:11px}.stats strong{display:block;font-size:31px;font-weight:550;margin-top:10px;font-variant-numeric:tabular-nums}.stats .unverified{font-size:17px;color:#98753c;margin-top:20px}.course-panel{border-radius:12px;border:1px solid #e0e6df;background:#fff;overflow:hidden}.course-heading{padding:23px;display:flex;align-items:center;justify-content:space-between;border-bottom:1px solid #e8ece6;gap:20px}.subtle{border:0;background:#f0f4ed;font-size:10px;padding:5px 9px}.course-heading h2{font-size:15px;line-height:1.7;margin:10px 0 5px;font-weight:600;max-width:700px}.course-heading p{font-size:11px;color:#7a897e;margin:0}.queue-count{white-space:nowrap;font-size:12px;color:#467053}.lesson{display:grid;grid-template-columns:40px minmax(200px,1fr) 110px 155px;gap:16px;align-items:center;padding:17px 24px;border-bottom:1px solid #eef1eb}.lesson:last-child{border:0}.ordinal{font-size:12px;color:#92a08e;font-variant-numeric:tabular-nums}.lesson h3{margin:0 0 6px;font-size:13px;font-weight:500;overflow-wrap:anywhere}.lesson small{font-size:10px;color:#829080}.duration{font-size:12px;color:#5f7564;font-variant-numeric:tabular-nums}.deadline{font-size:11px;color:#71816f}.expired{color:#a87644}.badge{font-size:9px;border-radius:4px;background:#f5eee0;color:#8d6938;padding:3px 6px;margin-left:8px;white-space:nowrap}footer{font-size:10px;color:#8a978b;padding:20px 0;line-height:1.8}#empty{padding:30px;color:#5c7764;font-size:14px}@media(max-width:1100px){.sidebar{width:170px;padding:30px 18px}main{margin-left:170px;width:calc(100% - 170px);padding:30px 25px}.controls{grid-template-columns:1fr 1fr;gap:20px}.actions{grid-column:1/-1;flex-direction:row;justify-content:flex-end}.lesson{grid-template-columns:24px minmax(180px,1fr) 80px 130px;gap:10px}.stats>div{padding:16px}.sidebar-footer{font-size:9px}}@media(max-width:720px){.sidebar{display:none}main{margin:0;width:100%;padding:24px 16px}h1{font-size:23px}header{gap:15px}.controls{grid-template-columns:1fr}.actions{grid-column:auto;justify-content:stretch}.actions button{flex:1}.stats{grid-template-columns:1fr 1fr;gap:10px}.lesson{grid-template-columns:22px 1fr 68px}.deadline{grid-column:2/-1}.course-heading{padding:18px}.course-heading h2{font-size:13px}.lesson{padding:15px 18px}}\n\n.connection {display:flex;align-items:center;gap:14px;margin:0 0 22px;font-size:12px;flex-wrap:wrap;color:#69806e}\n.connection select {border:1px solid #d7e1d5;border-radius:7px;padding:9px;max-width:440px;background:#fff;color:#335b44;font:inherit}\n.test-lock {display:flex;align-items:center;gap:7px;margin-left:auto;font-size:11px}\n.test-lock input {accent-color:#35694e}\n.catalog {display:flex;gap:12px;flex-wrap:wrap;margin-bottom:18px}\n.catalog-item {display:flex;flex-direction:column;align-items:flex-start;gap:8px;border:1px solid #dce5d7;background:white;padding:14px;max-width:360px;text-align:left;color:#355b41}\n.catalog-item small {color:#84917d;font-size:10px}\n.catalog-item:disabled {opacity:.7;cursor:default}\n.run-panel {border:1px solid #e0e6df;border-radius:10px;background:#fff;margin-top:22px;padding:20px 24px}\n.run-panel h2 {font-size:14px;margin:0 0 12px;font-weight:600}\n#run-status {font-size:12px;color:#56764e;line-height:1.8}\n#run-log {font-size:11px;color:#7e8f75;padding-left:20px;line-height:2}\n@media(max-width:720px){.connection select{width:100%;max-width:100%}.test-lock{margin-left:0}.actions{flex-wrap:wrap}}\n.sidebar nav button{display:flex;align-items:center;gap:9px;width:100%;background:transparent;color:inherit;padding:14px;border-radius:8px;font-size:13px;text-align:left;margin-bottom:6px}\n.sidebar nav button:hover{background:#1b463c}\n.sidebar nav button.nav-active{background:#254c43}\n.nav-icon{width:14px;color:#c9dda9}\n.help{display:grid;gap:14px;max-width:920px}\n.help section{background:#fff;border:1px solid #e0e6df;border-radius:12px;padding:22px 24px}\n.help h2{font-size:15px;margin:0 0 12px;font-weight:650}\n.help p,.help li,.help dd{font-size:13px;line-height:1.9;color:#4e6557}\n.help p{margin:0}\n.help ol,.help ul{margin:0;padding-left:22px}\n.help li{margin:5px 0}\n.help-tip{border-left:3px solid #d8a648;background:#fbf6e8;padding:12px 15px;border-radius:6px;font-size:12px;line-height:1.8;color:#76613b}\n.help-faq{display:grid;gap:12px;margin:0}\n.help-faq dt{font-size:13px;font-weight:650;color:#2d5943}\n.help-faq dd{margin:3px 0 0}\n\n.ky-panel[hidden]{display:none}.ky-panel{position:fixed;inset:0;z-index:2147483647;overflow:auto;background:#f4f6f4;color:#172e2b}.ky-layout{display:flex;min-height:100vh}.ky-close{position:fixed;right:18px;top:8px;z-index:2147483647;background:#1f5640;color:white;padding:7px 12px}.ky-float{position:fixed;right:22px;bottom:24px;z-index:2147483646;background:#1f5640;color:white;border:1px solid #82a27e;box-shadow:0 4px 18px #0002;padding:13px 19px;border-radius:24px;font-size:13px;cursor:pointer}.sidebar a{pointer-events:none}.lang-switch{display:flex;gap:6px;margin-left:8px}.lang-switch button{border:1px solid #d7e1d5;background:#fff;color:#335b44;border-radius:7px;padding:7px 10px;font:inherit;font-size:11px;cursor:pointer}.lang-switch button.selected{background:#1f5640;border-color:#1f5640;color:#fff}\n.theme-picker{display:inline-flex;align-items:center;gap:8px;margin-inline-start:auto;font-weight:600}\n.connection .theme-picker select{width:auto;padding:7px 10px;font-weight:500;cursor:pointer}\n.theme-picker select:focus-visible{outline:3px solid #d8a648;outline-offset:3px}\n@media(max-width:720px){.theme-picker,.lang-switch{margin-inline-start:0}}\n:host([data-theme=\"dark\"]){\n  color-scheme:dark;\n  --ky-base:#101917;--ky-surface:#192622;--ky-raised:#243630;\n  --ky-line:#354a42;--ky-text:#e9f2ed;--ky-muted:#b0c4bb;\n  --ky-mint:#9de3bb;--ky-gold:#f3ca89;\n  background:transparent;color:var(--ky-text)\n}\n:host([data-theme=\"dark\"]) .ky-panel{background:var(--ky-base);color:var(--ky-text);accent-color:var(--ky-mint)}\n:host([data-theme=\"dark\"]) .sidebar{background:#0b221e;border-right:1px solid var(--ky-line)}\n:host([data-theme=\"dark\"]) :is(.controls,.stats>div,.catalog-item,.course-panel,.run-panel,.help section){\n  background:var(--ky-surface);border-color:var(--ky-line);color:var(--ky-text)\n}\n:host([data-theme=\"dark\"]) :is(.lesson,.course-heading,.chip){border-color:var(--ky-line)}\n:host([data-theme=\"dark\"]) :is(.connection,.subtitle,.eyebrow,.controls p,.rate-ticks,.stats span,.catalog-item small,.course-heading p,.ordinal,.lesson small,.duration,.deadline:not(.expired),footer,#empty,#run-log,.help p,.help li,.help dd){color:var(--ky-muted)}\n:host([data-theme=\"dark\"]) :is(.queue-count,.chip,.rate output,#run-status,.help-faq dt){color:var(--ky-mint)}\n:host([data-theme=\"dark\"]) :is(.notice,.help-tip,.badge){background:#352c1e;color:var(--ky-gold);border-color:#765c34}\n:host([data-theme=\"dark\"]) :is(.deadline.expired,.stats .unverified){color:var(--ky-gold)}\n:host([data-theme=\"dark\"]) :is(.secondary,.lang-switch button,.connection select,.subtle){background:var(--ky-raised);border-color:#486156;color:var(--ky-text)}\n:host([data-theme=\"dark\"]) .segments{background:var(--ky-base)}\n:host([data-theme=\"dark\"]) .segments button{color:var(--ky-muted)}\n:host([data-theme=\"dark\"]) :is(.segments button.selected,.lang-switch button.selected,.primary,.ky-float){background:var(--ky-mint);color:#102e23;border-color:var(--ky-mint)}\n:host([data-theme=\"dark\"]) .ky-close{background:#305546;color:var(--ky-text)}\n:host([data-theme=\"dark\"]) .rate input{accent-color:var(--ky-mint)}\n:host([data-theme=\"dark\"]) button:disabled{opacity:.63}\n:host([data-theme=\"dark\"]) button:enabled:hover{filter:brightness(1.13)}\n\n/* Allow translated labels to wrap without pushing controls out of their cards. */\n.brand-icon{flex:none}\n.brand,.sidebar nav button,.sidebar-footer{overflow-wrap:anywhere;line-height:1.4}\n.sidebar-footer{white-space:normal}\n.controls>*,.course-heading>*,.lesson>*,.connection>*{min-width:0}\n.segments{width:fit-content;max-width:100%}\n.segments button{flex:1 1 auto;min-width:0;white-space:normal;overflow-wrap:anywhere;line-height:1.45}\n.rate input{display:block;margin:4px 0}\n.rate .label{align-items:center;gap:10px}\n.actions{flex-wrap:wrap}\n.catalog-item{max-width:min(100%,360px)}\n.catalog-item,.course-heading,.run-panel,.help,.connection,.lesson{overflow-wrap:anywhere}\n.queue-count,.course-heading .chip,.badge{white-space:normal}\n.queue-count{flex-shrink:0;max-width:42%;text-align:end;line-height:1.6}\n@media(max-width:1100px){\n  .segments button{padding-inline:10px}\n  .sidebar nav button{padding-inline:9px}\n}\n@media(max-width:720px){\n  main{padding-top:50px}\n  .course-heading,header{align-items:flex-start;flex-direction:column;gap:12px}\n  .queue-count{max-width:100%;text-align:start}\n  .actions button{flex:1 1 125px}\n}\n";
 
 // 界面三语：中文 / English / 한국어。默认中文，保持既有行为。
 const KY_LANGS=['zh','en','ko'];
@@ -401,7 +406,7 @@ const KY_UI={
     'help.stop':"怎样提前结束？",
     'help.stopBody':"点一次“停止并保存”，等“运行记录”显示结果再关页。如果显示“保存未确认”或“记录未增加”，请回到平台刷新原课时，核对累计时长。",
     'help.pending':"为什么已播放下一节，上一节还在“待核验”？",
-    'help.pendingBody':"平台更新进度需要时间。上一视频通常在下一视频结束后复查，剩余项目在切课前或队列结束时复查。展开“运行记录”下方的结果可看单元明细。整节课是否完成，以平台列表的完成勾为准。",
+    'help.pendingBody':"平台更新进度需要时间。上一视频通常在下一视频结束后复查，剩余项目在切课前或队列结束时复查。切课前会重新读取列表。仍缺完成勾且进度明确不足的可学视频，最多补播一次。展开“运行记录”下方的结果可看单元明细。整节课是否完成，以平台列表的完成勾为准。",
     'help.partial':"“部分未完成”该怎么处理？",
     'help.partialBody':"查看运行记录中跳过的原因。过期课时会跳过，未开放的等开放后再读。对仍未完成或读不到的项目，先刷新平台核对，再重新读取所选范围。",
     'help.trouble':"遇到问题",
@@ -414,7 +419,7 @@ const KY_UI={
   },
   en:{
     brand:'Learning Queue',nav:'Courses & Queue','nav.help':'How to use',
-    'sidebar.normal':'Live mode · selected scope only',
+    'sidebar.normal':'Live · selected scope',
     'hero.title':'Line up every unfinished lesson.',
     'hero.subtitle':'Filtered by the platform completion checkmarks; finished lessons are skipped automatically.',
     notice:'Expired lessons are skipped and unfinished videos play muted in sequence. Full playback and saving still need verification; speed-up does not guarantee less platform-recognized time.',
@@ -472,7 +477,7 @@ const KY_UI={
     'help.stop':"How do I stop early?",
     'help.stopBody':"Click “Stop & save” once. Wait for the run log before closing tabs. If the save is unconfirmed or the time did not increase, refresh the original lesson in e-Class and check its recorded time.",
     'help.pending':"Why is the previous video still pending?",
-    'help.pendingBody':"Progress can take time to appear. The previous video is usually checked after the next video ends. Remaining checks run before changing courses or finishing. Expand the results below the run log for each video. Check the platform’s lesson checkmark for the whole lesson.",
+    'help.pendingBody':"Progress can take time to appear. The previous video is usually checked after the next video ends. Remaining checks run before changing courses or finishing. After a list refresh, eligible videos with incomplete progress and no lesson checkmark get one more attempt. Expand the results below the run log for each video. Check the platform’s lesson checkmark for the whole lesson.",
     'help.partial':"What does “Partly done” mean?",
     'help.partialBody':"Check the log for skipped items. Expired lessons are skipped. Scan unopened lessons after they become available. For incomplete or unreadable items, refresh e-Class and verify progress before scanning again.",
     'help.trouble':"Troubleshooting",
@@ -543,7 +548,7 @@ const KY_UI={
     'help.stop':"중간에 어떻게 종료하나요?",
     'help.stopBody':"‘중지 및 저장’을 한 번 누르고 실행 기록에 결과가 표시될 때까지 기다리세요. 저장을 확인할 수 없거나 시간이 늘지 않았다면 e-Class에서 원래 차시를 새로고침해 누적 시간을 확인하세요.",
     'help.pending':"다음 영상이 시작됐는데 이전 영상이 왜 확인 대기 중인가요?",
-    'help.pendingBody':"진도 반영에는 시간이 걸릴 수 있습니다. 보통 다음 영상이 끝나면 이전 영상을 확인합니다. 남은 항목은 강좌 전환 전이나 대기열 종료 시 확인합니다. 실행 기록 아래 결과를 펼쳐 영상별 상태를 보세요. 차시 완료는 플랫폼 목록의 체크 표시로 확인하세요.",
+    'help.pendingBody':"진도 반영에는 시간이 걸릴 수 있습니다. 보통 다음 영상이 끝나면 이전 영상을 확인합니다. 남은 항목은 강좌 전환 전이나 대기열 종료 시 확인합니다. 목록을 새로 확인한 뒤 완료 표시가 없고 진도가 부족한 수강 가능 영상만 한 번 더 재생합니다. 실행 기록 아래 결과를 펼쳐 영상별 상태를 보세요. 차시 완료는 플랫폼 목록의 체크 표시로 확인하세요.",
     'help.partial':"일부 미완료일 때는 어떻게 하나요?",
     'help.partialBody':"실행 기록에서 건너뛴 이유를 확인하세요. 만료된 차시는 제외되며 미개방 차시는 열린 뒤 다시 읽으세요. 미완료 또는 확인 불가 항목은 e-Class를 새로고침해 진도를 확인한 후 다시 읽으세요.",
     'help.trouble':"문제 해결",
@@ -633,6 +638,7 @@ const KY_LOC_RULES=[
   [/^平台列表缺少待核实的课时。$/,'The platform list is missing the lesson to verify.','플랫폼 목록에 확인할 차시가 없습니다.'],
   [/^单元已满，但平台未显示完成勾；可能已过期或尚未更新。$/,'The unit is at 100%, but the platform shows no completion checkmark; it may be expired or not yet updated.','단위가 100%이지만 플랫폼에 완료 표시가 없습니다. 만료되었거나 아직 갱신되지 않았을 수 있습니다.'],
   [/^平台完成勾已确认：(.*)$/,'Platform completion checkmark confirmed: $1','플랫폼 완료 표시 확인: $1'],
+  [/^播放中断，正在重试。$/,'Playback interrupted. Retrying.','재생이 중단되어 다시 시도합니다.'],
   [/^已过期，按设置跳过$/,'Expired; skipped per settings','만료되어 설정에 따라 건너뜀'],
   [/^已跳过过期课时：(.*)$/,'Skipped expired lesson: $1','만료된 차시를 건너뜀: $1'],
   [/^未开放或状态未知$/,'Not open or status unknown','미개방 또는 상태 미상'],
@@ -708,7 +714,7 @@ const kySave=state=>{
   const r=state.run;
   if(r&&!['running','stopping'].includes(r.status)){
     r.waitingAt=0;
-    for(const x of Object.values(r.results||{}))if(x.status==='pending')x.status='unknown';
+    for(const x of Object.values(r.results||{}))if(['pending','retrying'].includes(x.status))x.status='unknown';
   }
   GM_setValue(KY_STORE,state);kyRender();
 };
@@ -729,8 +735,20 @@ function kyResetAttendance(r){
   r.unitGaveUp=false;r.verifyErrorAt=0;
 }
 function kyNextCourse(state){
-  const r=state.run;if(kyReview(state,true))return;r.courseIndex++;r.ignored=[];
-  if(r.courseIndex>=r.courseKeys.length){const partial=r.issues.length||Object.values(r.results||{}).some(x=>x.status!=='done');r.status=partial?'partial':'complete';kyLog(r,partial?'队列结束，部分课时仍未完成。':r.task==='scan'?'范围内课程列表读取完成。':'本次队列已逐节核对平台完成勾。');kySave(state);kyCloseWorker();return;}
+  const r=state.run;
+  if(kyReview(state,true))return;
+  if(r.checkListAgain&&r.status==='running'&&!kyStopRequested(r)){
+    r.checkListAgain=false;r.secondPass=true;
+    kyLog(r,kyT('retryList'));kyNavigate(state,KY_COURSE,'course');return;
+  }
+  r.secondPass=false;r.checkListAgain=false;r.courseIndex++;r.ignored=[];
+  if(r.courseIndex>=r.courseKeys.length){
+    const expired=r.issues.filter(x=>x.expired).length;
+    const partial=r.issues.length>expired||Object.values(r.results||{}).some(x=>x.status!=='done');
+    r.status=partial?'partial':'complete';
+    kyLog(r,partial?'队列结束，部分课时仍未完成。':r.task==='scan'?'范围内课程列表读取完成。':expired?kyT('expiredOnly',{n:expired}):'本次队列已逐节核对平台完成勾。');
+    kySave(state);kyCloseWorker();return;
+  }
   r.courseKey=r.courseKeys[r.courseIndex];kyNavigate(state,KY_HOME,'home-next');
 }
 function kyIssue(state,text){const r=state.run;r.issues.push({courseKey:r.courseKey,lessonId:r.lessonId,message:text});r.ignored.push(r.lessonId);kyLog(r,text);kyNavigate(state,KY_COURSE,'course');}
@@ -846,7 +864,7 @@ async function kyPollAttendance(state,r,force=false){
       if(!fb){
         kyLog(rr,'出勤状态读取失败：'+(error?kyLoc(error.message||String(error)):'unknown'));
         kySave(s);
-        if(rr.attendanceErrors>=5)kyFail(s,new Error('连续多次无法读取出勤状态，已停止。'));
+        if(rr.attendanceErrors>=5&&rr.phase==='attendance-wait')kyExitForVerify(s,rr,kyT('readLost'));
         return;
       }
       unit=fb;
@@ -946,12 +964,13 @@ function kyAdvance(){
       r.saveReturnErrorAt=0;r.saveReturnAttempts=0;r.needsSaveRefresh=false;r.changedAt=now;r.lastAlive=now;kySave(state);location.reload();return;
     }
     if(r.status==='stopping'){
+      if(r.phase==='verify'&&r.attendanceExitStarted)r.phase='stopping-save';
       globalThis.__kyQueueController?.stop();
       if(location.pathname.endsWith('/online_learning_form.acl')){
         kyAssertPlayer(r);
         if(r.phase!=='stopping-save'){
           // A normal exit may already be in flight when Stop is pressed.
-          if(!r.needsSaveRefresh){r.exitClickAt=0;r.exitClickAttempts=0;}
+          if(!r.needsSaveRefresh&&r.phase!=='blocked-save'){r.exitClickAt=0;r.exitClickAttempts=0;}
           r.phase='stopping-save';r.needsSaveRefresh=true;
         }
         if(r.exitClickAt){
@@ -1040,16 +1059,30 @@ function kyAdvance(){
       if(r.phase==='confirm-lesson'){
         const l=page.lessons.find(x=>x.id===r.lessonId);if(!r.ignored.includes(r.lessonId))r.ignored.push(r.lessonId);
         if(l?.videoCompletion==='complete')kyLog(r,'平台完成勾已确认：'+l.title);
-        else r.issues.push({courseKey:r.courseKey,lessonId:r.lessonId,message:kyT('noCheck')});
+        else r.issues.push({courseKey:r.courseKey,lessonId:r.lessonId,noCheck:true,message:kyT('noCheck')});
       }
       if(r.task==='scan'){kySave(state);kyNextCourse(state);return;}
+      // A delayed checkmark can arrive while other lessons are playing.
+      // Revisit only unfinished, readable units once, after the normal pass.
+      r.issues=r.issues.filter(issue=>{
+        if(!issue.noCheck||issue.courseKey!==r.courseKey)return true;
+        const l=page.lessons.find(x=>x.id===issue.lessonId);
+        if(l?.videoCompletion==='complete')return false;
+        if(!r.secondPass||r.phase!=='course'||!l?.available||l.expired||l.videoCompletion!=='incomplete')return true;
+        const retry=Object.values(r.results||{}).some(x=>x.courseKey===r.courseKey&&x.lessonId===l.id&&x.status==='incomplete'&&!x.retried);
+        if(!retry)return true;
+        r.ignored=r.ignored.filter(id=>id!==l.id);
+        return false;
+      });
       if(r.skipExpired){
         for(const x of page.lessons.filter(x=>x.expired&&x.videoCompletion!=='complete'&&!r.ignored.includes(x.id))){
-          r.issues.push({courseKey:r.courseKey,lessonId:x.id,message:'已过期，按设置跳过'});r.ignored.push(x.id);kyLog(r,'已跳过过期课时：'+x.title);
+          r.issues.push({courseKey:r.courseKey,lessonId:x.id,expired:true,message:'已过期，按设置跳过'});r.ignored.push(x.id);kyLog(r,'已跳过过期课时：'+x.title);
         }
       }
       const l=chooseLesson(page,r);
-      if(!l){for(const x of page.lessons.filter(x=>x.videoCompletion!=='complete'&&!r.ignored.includes(x.id))){r.issues.push({courseKey:r.courseKey,lessonId:x.id,message:'未开放或状态未知'});r.ignored.push(x.id);}kySave(state);kyNextCourse(state);return;}
+      if(!l){
+        r.checkListAgain=!r.secondPass&&r.issues.some(x=>x.courseKey===r.courseKey&&x.noCheck);
+        for(const x of page.lessons.filter(x=>x.videoCompletion!=='complete'&&!r.ignored.includes(x.id))){r.issues.push({courseKey:r.courseKey,lessonId:x.id,message:'未开放或状态未知'});r.ignored.push(x.id);}kySave(state);kyNextCourse(state);return;}
       r.lessonId=l.id;r.lessonExpired=!!l.expired;r.repeats={};r.noProgress=0;kyLog(r,'准备课时：'+l.title+(l.expired?'（已过期，不保证补成）':''));kyNavigate(state,l.url,'detail');return;
     }
     if(page.kind==='course-detail'){
@@ -1071,8 +1104,26 @@ function kyAdvance(){
         kyPending(r);r.phase='detail';kyLog(r,kyT('pending')+' · '+r.unitId);
         if(kyReview(state,false))return;
       }
+      if(r.secondPass){
+        for(const u of page.units){
+          const x=r.results?.[kyResultKey(r,u.id)];
+          if(x?.status==='incomplete'&&u.percent===100)x.status='done';
+        }
+      }
       const remaining=page.units.filter(u=>!r.results?.[kyResultKey(r,u.id)]);
-      const unit=remaining.length?chooseUnit(remaining):null;
+      let unit=remaining.length?chooseUnit(remaining):null;
+      if(!unit&&r.secondPass){
+        const retry=page.units.filter(u=>{
+          const x=r.results?.[kyResultKey(r,u.id)];
+          return x?.status==='incomplete'&&!x.retried;
+        });
+        unit=retry.length?chooseUnit(retry):null;
+        if(unit){
+          const x=r.results[kyResultKey(r,unit.id)];
+          x.retried=true;x.status='retrying';
+          kyLog(r,kyT('retryOnce')+' · '+unit.id);
+        }
+      }
       if(!unit){
         const unreadable=page.units.filter(u=>!/^\d+$/.test(u.id||'')||!Number.isFinite(u.percent));
         if(unreadable.length)kyLog(r,'有 '+unreadable.length+' 个视频单元状态无法解析，按平台可读进度继续。');
@@ -1131,10 +1182,10 @@ function kyStart(task='play'){
   if(prefs.mode==='current'&&!page.courseKey)throw new Error('当前课程模式需要先打开课程首页；在门户首页请切换到全局课程。');
   const key=page.courseKey;
   if(key)assertCourseScope(key,{...prefs,currentCourseKey:key});
-  const initialHome=prefs.mode==='global';
+  const initialHome=prefs.mode==='global';kySelected=initialHome?null:key;
   const token=crypto.randomUUID();
   state.run={token,status:'running',task,mode:prefs.mode,rate:parseRate(prefs.rate),skipExpired:true,currentCourseKey:key,courseKey:key,courseKeys:key?[key]:[],courseIndex:0,ignored:[],issues:[],logs:[],phase:initialHome?'home-initial':'course',changedAt:Date.now(),lastAlive:Date.now()};
-  GM_setValue(KY_CONFIRM,task==='play'&&kyOptIn?token:'');kyOptIn=false;
+  GM_setValue(KY_CONFIRM,task==='play'&&kyOptIn?token:'');if(task==='play')kyOptIn=false;
   kyResetAttendance(state.run);
   kyLog(state.run,'正式模式，按所选范围运行。');kySave(state);
   const url=(initialHome?KY_HOME:KY_COURSE)+'#kyq-worker='+token;
@@ -1147,10 +1198,10 @@ function kyScan(){
   if(prefs.mode==='global'||page.kind==='home'){kyStart('scan');return;}
   const state=kyLoad();if(state.run?.status==='running')throw new Error('请先停止队列。');
   if(page.kind!=='course-list')throw new Error('请在课程首页完整课时列表读取，或切换到全局课程。');
-  state.catalog[page.courseKey]={...state.catalog[page.courseKey],...page,key:page.courseKey};kySave(state);
+  kySelected=page.courseKey;state.catalog[page.courseKey]={...state.catalog[page.courseKey],...page,key:page.courseKey};kySave(state);
 }
 function kyStop(){
-  const state=kyLoad(),r=state.run;if(!r||!['running','stopping'].includes(r.status))return;
+  const state=kyLoad(),r=state.run;if(!r||r.status!=='running')return;
   GM_setValue(KY_STOP,{token:r.token,at:Date.now()});
   r.status='stopping';r.stopAt=Date.now();kyLog(r,'正在停止并尝试平台保存；未确认的进度不会标为完成。');kySave(state);
   if(kyOwn(r))kyAdvance();
@@ -1188,7 +1239,7 @@ function kyBoot(){
     GM_addValueChangeListener('kyungnam-queue-settings',(_key,_old,prefs)=>{kySetLang(prefs?.lang);kyRender();});
     GM_addValueChangeListener(KY_CONFIRM,()=>kyRender());
     GM_addValueChangeListener(KY_STOP,()=>{if(kyOwn(kyLoad().run))kyAdvance();});
-    GM_addValueChangeListener(KY_STORE,()=>{if(['running','stopping'].includes(kyLoad().run?.status))kyOptIn=false;kyRender();if(kyLoad().run?.status==='stopping'&&kyOwn(kyLoad().run))kyAdvance();});
+    GM_addValueChangeListener(KY_STORE,()=>{const live=kyLoad().run;if(live?.task==='play'&&['running','stopping'].includes(live.status))kyOptIn=false;kyRender();if(kyLoad().run?.status==='stopping'&&kyOwn(kyLoad().run))kyAdvance();});
     setInterval(kyAdvance,2000);setInterval(kyParentWatchdog,5000);kyAdvance();
   });
 }
@@ -1199,6 +1250,7 @@ const kyResultKey=(r,id=r.unitId)=>JSON.stringify([r.courseKey,r.lessonId,id]);
 function kyPending(r){
   r.results??={};
   const key=kyResultKey(r);
+  if(r.results[key]?.status==='retrying')r.results[key].status='pending';
   r.results[key]??={courseKey:r.courseKey,lessonId:r.lessonId,unitId:r.unitId,title:r.before?.title,status:'pending'};
 }
 let kyChecking=false;
@@ -1244,7 +1296,9 @@ function kyInstallDialogGuard(){
     const opening=page.kind==='detail'&&page.lessonId===r.lessonId&&r.phase==='opening';
     const known=kyConfirmPolicies.some(p=>p.until>=Date.now()&&p.match(text));
     const safe=(opening||exiting)&&Date.now()-(exiting?r.exitClickAt:r.changedAt)<30000&&text.length>0&&text.length<300&&!kySensitive.test(text)&&!/(https?:|www\.)/i.test(text);
-    const routine=/강의|학습|동영상|수강|재생|차시|출석|课程|视频|播放|学习|课时|lesson|lecture|video|playback|learning/i.test(text);
+    const routine=exiting
+      ? /^(?:end this (?:video|lesson)|结束(?:本节)?(?:视频|学习)|(?:학습|수강)을 종료하시겠습니까)[?？]$/i.test(text)
+      : /^(?:play this (?:video|lesson)|播放(?:本节)?视频|(?:학습|수강)을 시작하시겠습니까)[?？]$/i.test(text);
     if(safe&&(known||(kyEnabled(r)&&routine&&!kyStopRequested(r)))){
       kyLog(r,kyT('accepted')+' · '+r.phase);kySave(state);return true;
     }
@@ -1256,7 +1310,7 @@ function kyInstallDialogGuard(){
       if(kyOwn(live)&&live.token===r.token&&['running','stopping'].includes(live.status)){
         const now=Date.now(),elapsed=now-r.waitingAt;
         live.waitingAt=0;live.lastAlive=now;live.changedAt=now;
-        for(const k of ['stopAt','attendanceWaitStartedAt','attendanceLastProgressAt','lastMediaTick','courseClickAt'])if(live[k])live[k]+=elapsed;
+        for(const k of ['stopAt','attendanceWaitStartedAt','attendanceLastProgressAt','lastMediaTick','courseClickAt'])if(live[k])live[k]+=Math.min(elapsed,Math.max(0,now-live[k]));
         if(exiting)live.exitClickAt=now;
         if(!answer||/다른 기기|other device|其他设备/i.test(text)){live.status='error';kyLog(live,kyT('cancelled'));globalThis.__kyQueueController?.stop();}
         else kyLog(live,kyT('resume'));
@@ -1270,6 +1324,10 @@ function kyInstallDialogGuard(){
 
 
 const kyWords={
+  'theme.label':['外观','Appearance','테마'],
+  'theme.system':['跟随系统','System','시스템 설정'],
+  'theme.light':['浅色','Light','라이트'],
+  'theme.dark':['深色','Dark','다크'],
   noCheck:['课时完成勾尚未确认','Lesson checkmark not confirmed','차시 완료 표시 미확인'],
   consent:['自动确认工作页弹窗（仅本轮）','Auto-confirm worker dialogs this run','이번 작업 창에서만 자동 확인'],
   warning:['本轮工作页的普通课程确认框会自动选择确定。请确认你接受这些操作。安全验证和浏览器权限仍需手动处理。','Confirm ordinary course actions in this worker for this run? Security and permission prompts remain manual.','이번 작업 창의 일반 강의 확인을 자동 승인할까요? 보안 및 권한 요청은 직접 처리하세요.'],
@@ -1283,7 +1341,11 @@ const kyWords={
   done:['平台确认完成','Confirmed complete','완료 확인'],
   incomplete:['平台仍显示未完成','Still incomplete','미완료'],
   unknown:['未核验／读不到','Unverified or unreadable','확인 불가'],
-  skipped:['导航跳过','Navigation skipped','이동 건너뜀'],
+  skipped:['已跳过','Skipped','건너뜀'],
+  retryList:['切课前重新读取完成勾','Refreshing lesson checkmarks before leaving','강좌 전환 전 완료 표시 다시 확인'],
+  retryOnce:['仍未完成，补播一次','Still incomplete, retrying once','미완료 영상 한 번 더 재생'],
+  expiredOnly:['可学课时已处理，已跳过 {n} 节过期课时。','Available lessons processed. Skipped {n} expired lessons.','수강 가능한 차시 처리 완료. 만료된 차시 {n}개 건너뜀.'],
+  readLost:['连续无法读取进度，尝试正常保存后核验。','Progress unavailable. Saving normally before verification.','진도 조회 실패. 정상 종료 후 다시 확인합니다.'],
   translate:['翻译课程与小节','Translate courses and lessons','강좌 및 차시 번역'],
   original:['显示原名','Show originals','원문 표시'],
   download:['正在下载翻译模型','Downloading translation model','번역 모델 다운로드 중'],
@@ -1522,11 +1584,17 @@ function kyLessonMeta(l){
 }
 
 
+function kyThemeChoice(value){
+  return value==='light'||value==='dark'?value:'system';
+}
+function kyResolvedTheme(choice,dark){
+  return kyThemeChoice(choice)==='system'?(dark?'dark':'light'):choice;
+}
 function kyLessonGroups(lessons){
   const unfinished=lessons.filter(l=>l.videoCompletion==='incomplete');
   const queue=unfinished.filter(l=>!l.expired&&l.available===true);
   const expired=unfinished.filter(l=>l.expired);
-  const unavailable=unfinished.filter(l=>!l.expired&&l.available!==true);
+  const unavailable=lessons.filter(l=>l.videoCompletion==='unknown'||(l.videoCompletion==='incomplete'&&!l.expired&&l.available!==true));
   return {queue,expired,unavailable,displayed:[...queue,...expired,...unavailable]};
 }
 let kyShadow,kyPanel,kySelected=null,kyNoticeLang=null,kyView='queue';
@@ -1566,6 +1634,13 @@ function kyMountPanel(){
   $('help-back').onclick=()=>kyShowView('queue');
   $('nav-queue').onclick=()=>kyShowView('queue');$('nav-help').onclick=()=>kyShowView('help');
   for(const [id,lang] of [['lang-zh','zh'],['lang-en','en'],['lang-ko','ko']])$(id).onclick=()=>updatePrefs({lang});
+  const systemTheme=globalThis.matchMedia?.('(prefers-color-scheme: dark)');
+  const applyTheme=value=>{
+    $('ky-theme').value=kyThemeChoice(value);
+    host.dataset.theme=kyResolvedTheme(value,systemTheme?.matches);
+  };
+  systemTheme?.addEventListener('change',()=>applyTheme(kyPrefs().theme));
+  $('ky-theme').onchange=e=>updatePrefs({theme:kyThemeChoice(e.target.value)});
   $('current').onclick=()=>updatePrefs({mode:'current'});$('global').onclick=()=>updatePrefs({mode:'global'});
   $('rate').oninput=e=>updatePrefs({rate:parseRate(e.target.value)});
   $('scan').onclick=safe(kyScan);$('start').onclick=safe(()=>kyStart('play'));$('stop').onclick=safe(kyStop);$('reset').onclick=safe(kyForceReset);
@@ -1573,13 +1648,14 @@ function kyMountPanel(){
   kyRender=()=>{
     const s=kyLoad(),r=s.run,p=kyPrefs(),running=['running','stopping'].includes(r?.status);
     kySetLang(p.lang);
+    applyTheme(p.theme);
     // 播放期间 MEDIA_TICK 每 2 秒触发一次保存和渲染；状态没变时跳过整页重建，
     // 避免抢焦点、丢文本选择。
     const lastLog=r?.logs?.[r.logs.length-1];
     const catalogSig=Object.values(s.catalog||{}).map(c=>[c.key,c.title,c.section,(c.lessons||[]).map(l=>[l.id,l.title,l.position,l.week,l.duration,l.deadline,l.videoCompletion,l.available?1:0,l.expired?1:0].join('')).join(','),c.lessons?c.lessons.length:'-'].join(':')).join('|');
     const courses=Object.values(s.catalog||{});
     if(!kyOwn(r))kyTranslate(courses);
-    const consent=running?kyEnabled(r):kyOptIn;
+    const consent=running&&r.task==='play'?kyEnabled(r):kyOptIn;
     const sig=[consent,kyTitleRev,p.translate,KY_VERSION,kyLang,p.mode,p.rate,kySelected,r?.status,r?.phase,r?.message,r?.actualRate,Math.floor((Number(r?.mediaTime)||0)/5),r?.mediaDuration,r?.lastMediaTick?1:0,r?.logs?.length,lastLog?.at,lastLog?.text,r?.courseKey,catalogSig].join('§');
     if(sig===kyRenderSig)return;
     kyRenderSig=sig;
@@ -1600,21 +1676,21 @@ function kyMountPanel(){
     $('run-status').textContent=r?statusLabel+' · '+kyLoc(runMessage||''):kyT('run.idle.detail');
     $('ky-launch').textContent=kyT(running?'launch.running':'launch');
     $('run-log').replaceChildren(...(r?.logs||[]).slice(-8).reverse().map(l=>{const li=document.createElement('li');li.textContent=new Date(l.at).toLocaleTimeString(kyLangTag(),{timeZone:'Asia/Shanghai'})+' '+kyLoc(l.text);return li;}));
-    $('round-confirm').checked=consent;$('round-confirm').disabled=r?.status==='stopping';
+    $('round-confirm').checked=consent;$('round-confirm').disabled=r?.status==='stopping'||(running&&r.task==='scan');
     $('translate').disabled=kyLang==='ko'||!!kyOwn(r);
     $('translate').textContent=kyT(p.translate&&kyLang!=='ko'&&!kyTitleRetry()?'original':'translate');
     $('translation-status').textContent=kyTitleStatus?kyT(kyTitleStatus):'';
     $('translation-info').hidden=!kyTitleDetail;
     $('translation-info').querySelector('code').textContent=kyTitleDetail;
-    const results=Object.values(r?.results||{}).concat((r?.issues||[]).filter(x=>x.navigation).map(x=>({...x,status:'skipped'})));
+    const results=Object.values(r?.results||{}).map(x=>x.status==='retrying'?{...x,status:'pending'}:x).concat((r?.issues||[]).map(x=>({...x,status:'skipped'})));
     const report=$('outcomes');report.hidden=!results.length;
     report.querySelector('summary').textContent=['done','incomplete','unknown','skipped','pending'].map(k=>kyT(k)+' '+results.filter(x=>x.status===k).length).join(' · ');
     report.querySelector('ul').replaceChildren(...results.map(x=>{
       const li=document.createElement('li');
-      li.textContent=[kyT(x.status),kyDisplayTitle(s.catalog[x.courseKey]||{key:x.courseKey}),x.lessonId,x.title?kyDisplayTitle(x):x.message,x.unitId].filter(Boolean).join(' · ');
+      li.textContent=[kyT(x.status),kyDisplayTitle(s.catalog[x.courseKey]||{key:x.courseKey}),x.lessonId,x.title?kyDisplayTitle(x):kyLoc(x.message||''),x.unitId].filter(Boolean).join(' · ');
       return li;
     }));
-    $('catalog').replaceChildren(...courses.map(c=>{const b=document.createElement('button');b.className='catalog-item';b.disabled=!c.lessons;const name=document.createElement('span'),status=document.createElement('small');name.textContent=kyDisplayTitle(c);status.textContent=c.lessons?kyT('catalog.unfinished',{n:c.lessons.filter(l=>l.videoCompletion==='incomplete').length}):kyT('catalog.unscanned');b.append(name,status);b.onclick=()=>{kySelected=c.key;kyRender();};return b;}));
+    $('catalog').replaceChildren(...courses.map(c=>{const b=document.createElement('button');b.className='catalog-item';b.disabled=!c.lessons;const name=document.createElement('span'),status=document.createElement('small');name.textContent=kyDisplayTitle(c);status.textContent=c.lessons?kyT('catalog.unfinished',{n:c.lessons.filter(l=>l.videoCompletion!=='complete').length}):kyT('catalog.unscanned');b.append(name,status);b.onclick=()=>{kySelected=c.key;kyRender();};return b;}));
     const visible=courses.filter(x=>x.lessons);
     const c=visible.find(x=>x.key===kySelected)||visible.find(x=>x.key===r?.courseKey)||visible[0];
     if(!c){$('lessons').replaceChildren();for(const n of ['total','completed','pending'])$(n).textContent='—';$('course-title').textContent=kyT('course.waiting');$('course-badge').textContent='';$('queue-count').textContent='';return;}
@@ -1622,7 +1698,7 @@ function kyMountPanel(){
     $('course-title').textContent=kyDisplayTitle(c);$('course-badge').textContent=c.section||c.key;
     $('total').textContent=c.total??c.lessons.length;$('completed').textContent=c.completed??c.lessons.filter(l=>l.videoCompletion==='complete').length;$('pending').textContent=displayed.length;
     $('queue-count').textContent=kyT('queue.count',{n:queue.length})+(expired.length?kyT('queue.expired',{n:expired.length}):'')+(unavailable.length?kyT('queue.unavailable',{n:unavailable.length}):'');$('empty').hidden=displayed.length!==0;
-    $('lessons').replaceChildren(...displayed.map((l,i)=>{const row=document.createElement('div');row.className='lesson';const n=document.createElement('span'),wrap=document.createElement('div'),name=document.createElement('h3'),meta=document.createElement('small'),duration=document.createElement('span'),deadline=document.createElement('span');n.className='ordinal';n.textContent=i>=queue.length?'—':String(i+1).padStart(2,'0');const labels=kyLessonMeta(l);name.textContent=kyDisplayTitle(l)||l.title||'';meta.textContent=labels.position;if(l.expired||!l.available||l.attendance==='attended'){const b=document.createElement('span');b.className='badge';b.textContent=l.expired?kyT('badge.expired'):!l.available?kyT('badge.unavailable'):kyT('badge.attended');meta.append(b);}wrap.append(name,meta);duration.className='duration';duration.textContent=l.duration||'—';deadline.className=l.expired?'deadline expired':'deadline';deadline.textContent=labels.deadline;row.append(n,wrap,duration,deadline);return row;}));
+    $('lessons').replaceChildren(...displayed.map((l,i)=>{const row=document.createElement('div');row.className='lesson';const n=document.createElement('span'),wrap=document.createElement('div'),name=document.createElement('h3'),meta=document.createElement('small'),duration=document.createElement('span'),deadline=document.createElement('span');n.className='ordinal';n.textContent=i>=queue.length?'—':String(i+1).padStart(2,'0');const labels=kyLessonMeta(l);name.textContent=kyDisplayTitle(l)||l.title||'';meta.textContent=labels.position;if(l.videoCompletion==='unknown'||l.expired||!l.available||l.attendance==='attended'){const b=document.createElement('span');b.className='badge';b.textContent=l.videoCompletion==='unknown'?kyT('unknown'):l.expired?kyT('badge.expired'):!l.available?kyT('badge.unavailable'):kyT('badge.attended');meta.append(b);}wrap.append(name,meta);duration.className='duration';duration.textContent=l.duration||'—';deadline.className=l.expired?'deadline expired':'deadline';deadline.textContent=labels.deadline;row.append(n,wrap,duration,deadline);return row;}));
   };
   kyRender();kyShowView(kyView);
 }

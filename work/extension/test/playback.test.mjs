@@ -151,3 +151,23 @@ test('media stall retries play once, reloads once, then stops',async()=>{
     assert.equal(calls.some(x=>x.type==='MEDIA_ENDED'),false);
   }finally{globalThis.__kyQueueController?.stop();delete globalThis.__kyQueueController;Object.assign(globalThis,original);}
 });
+
+test('a transient background AbortError resumes the same video once',async()=>{
+  const original={document:globalThis.document,chrome:globalThis.chrome};
+  const calls=[];
+  class Media extends EventTarget{
+    constructor(){super();Object.assign(this,{isConnected:true,readyState:4,currentTime:0,duration:10,ended:false,paused:true,plays:0});}
+    async play(){if(++this.plays===1)throw Object.assign(Error('interrupted'),{name:'AbortError'});this.paused=false;}
+    pause(){this.paused=true;}
+  }
+  const v=new Media();
+  globalThis.document={querySelectorAll:()=>[v],querySelector:()=>null};
+  globalThis.chrome={runtime:{sendMessage:async m=>calls.push(m)}};
+  try{
+    installPlaybackController({token:'background',unitId:'101',rate:1,startedAt:Date.now()});
+    await new Promise(resolve=>setImmediate(resolve));
+    assert.equal(v.plays,2);assert.equal(v.paused,false);
+    assert.equal(calls.filter(x=>x.type==='MEDIA_RETRY').length,1);
+    assert.equal(calls.some(x=>x.type==='MEDIA_ERROR'),false);
+  }finally{globalThis.__kyQueueController?.stop();delete globalThis.__kyQueueController;Object.assign(globalThis,original);}
+});

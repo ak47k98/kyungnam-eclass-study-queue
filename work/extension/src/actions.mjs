@@ -76,10 +76,10 @@ export function installPlaybackController(config) {
     send('MEDIA_RETRY',{message:kind==='stall'?'媒体停滞，正在重新加载原播放器一次。':'媒体加载失败，正在重新加载原播放器重试。'});
     return true;
   };
-  const nudge=()=>{
+  const nudge=(interrupted=false)=>{
     if(!video||stopped||stallNudges>=1)return false;
     stallNudges++;lastMove=Date.now();lastTime=video.currentTime;lastSentAt=0;
-    send('MEDIA_RETRY',{message:'媒体 45 秒没有推进，正在先重试播放。'});
+    send('MEDIA_RETRY',{message:interrupted?'播放中断，正在重试。':'媒体 45 秒没有推进，正在先重试播放。'});
     try{
       const playing=video;
       Promise.resolve(playing.play()).catch(error=>failed(error,playing));
@@ -90,6 +90,11 @@ export function installPlaybackController(config) {
   const failed=(error,source)=>{
     if(stopped||(source&&source!==video))return;
     if(error.name==='NotAllowedError'){send('MEDIA_ERROR',{message:'浏览器阻止自动播放，请手动开始后重新运行。',fatal:true});cleanup();return;}
+    // A background interruption can reject play() even when the stream is healthy.
+    if(error.name==='AbortError'&&source){
+      if(nudge(true))return;
+      if(recover('stall'))return;
+    }
     if(error.mediaStall&&nudge())return;
     if(error.name==='NotSupportedError'||error.mediaLoad||error.mediaStall){if(recover(error.mediaStall?'stall':'load'))return;}
     send('MEDIA_ERROR',{message:error.message});cleanup();

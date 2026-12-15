@@ -7,7 +7,7 @@ import {randomUUID} from 'node:crypto';
 const file=new URL('../../outputs/kyungnam-study-queue.user.js',import.meta.url);
 const bundle=readFileSync(file,'utf8');
 const testBundle=bundle.replace(/kyBoot\(\);\s*\}\)\(\);\s*$/,
-  `const nativeExit=saveAndExit;globalThis.testApi={restoreExit:()=>{saveAndExit=nativeExit;},start:kyStart,advance:kyAdvance,media:kyMedia,stop:kyStop,watchdog:kyParentWatchdog,
+  `const nativeExit=saveAndExit;globalThis.testApi={theme:kyResolvedTheme,restoreExit:()=>{saveAndExit=nativeExit;},start:kyStart,advance:kyAdvance,media:kyMedia,stop:kyStop,watchdog:kyParentWatchdog,
     diagnosis:()=>({detail:kyTitleDetail,status:kyTitleStatus}),translate:kyTranslate,title:kyDisplayTitle,meta:kyLessonMeta,lessonGroups:kyLessonGroups,lang:{set:kySetLang,loc:kyLoc,t:kyT},ui:KY_UI,
     poll:()=>{const s=kyLoad();return kyPollAttendance(s,s.run,true);},parseUnit:kyParseUnitFragment,
     commit:kySave,reset:kyForceReset,setup(p){readLmsPage=()=>p;clickCourseCard=(key)=>testCommands.push(['course',key]);clickVideoUnit=(id,expired)=>testCommands.push(['unit',id,expired]);saveAndExit=()=>testCommands.push(['save']);installPlaybackController=c=>{globalThis.__kyQueueController={token:c.token,stop(){}};testCommands.push(['player',c]);};kyMountPanel=()=>{};},courseClick:fn=>{clickCourseCard=fn;},boot:kyBoot};\n})();`);
@@ -784,4 +784,82 @@ test('unknown lesson titles reach the browser translator only when enabled',asyn
   let seen;context.Translator={create:async()=>({translate:async text=>{seen=text;return '专题研讨会';}})};
   await api.translate([{title:'한국어',lessons:[l]}],true);
   assert.equal(seen,l.title);assert.equal(api.title(l),'专题研讨会（특별세미나）');
+});
+
+for(const outcome of ['still-low','late-check','expired','stop','recovered']){
+  test('one final pass respects current platform state and stop: '+outcome,async()=>{
+    const {h,worker,parent,tab,saves}=playingFixture();
+    useAttendance(worker,readyUnit());await worker.api.poll();
+    returnWithFreshDocument(h,detail(60),lesson.url,tab);
+    const list=()=>h.page(course(),origin+'/ilos/cls/st/submain/submain_form.acl',tab);
+    const first=useAttendance(list(),waitUnit());first.boot();await flush();
+    assert.equal(h.state.run.secondPass,true);
+    const current=course(outcome==='late-check');
+    if(outcome==='expired')current.lessons[0].expired=true;
+    if(outcome==='stop')parent.api.stop();
+    h.page(current,first.location.href,tab).boot();
+    const starts=()=>h.commands.filter(x=>x[0]==='unit').length;
+    if(['late-check','expired','stop'].includes(outcome)){
+      assert.equal(starts(),1);assert.equal(saves(),1);
+      assert.equal(h.state.run.status,outcome==='stop'?'stopped':'partial');return;
+    }
+    h.page(detail(60),lesson.url,tab).boot();
+    assert.equal(starts(),2);
+    const retry=h.page({kind:'player',courseKey:key},worker.location.href,tab);retry.boot();
+    useAttendance(retry,readyUnit());await retry.api.poll();assert.equal(saves(),2);
+    const ok=outcome==='recovered';
+    returnWithFreshDocument(h,detail(ok?100:65),lesson.url,tab);
+    const last=h.page(course(ok),first.location.href,tab);
+    useAttendance(last,ok?readyUnit():waitUnit());last.boot();await flush();
+    assert.equal(starts(),2);assert.equal(h.state.run.status,ok?'complete':'partial');
+    assert.equal(Object.values(h.state.run.results)[0].retried,true);
+  });
+}
+test('read failures preserve playback and request a normal exit after it ends',async()=>{
+  const {worker,h,saves}=playingFixture();
+  worker.context.__kyAttendanceReader=()=>{throw Error('offline');};
+  for(let i=0;i<6;i++)await worker.api.poll();
+  assert.equal(h.state.run.phase,'playing');assert.equal(saves(),0);
+  worker.api.media({type:'MEDIA_ENDED',token:h.state.run.token,unitId:'101'});await flush();
+  assert.equal(saves(),1);assert.equal(h.state.run.phase,'verify');
+});
+test('stop after normal exit still verifies the returned document',async()=>{
+  const {worker,h,parent,tab,saves}=playingFixture();
+  useAttendance(worker,readyUnit());await worker.api.poll();parent.api.stop();
+  returnWithFreshDocument(h,detail(100),lesson.url,tab);
+  assert.equal(saves(),1);assert.equal(h.state.run.stopVerification.increased,true);
+});
+test('stop does not duplicate the platform restriction exit',()=>{
+  const {worker,parent,snapshot,saves}=playingFixture();
+  snapshot.blockedReason='restricted';worker.api.advance();parent.api.stop();worker.api.advance();
+  assert.equal(saves(),1);
+});
+test('expired only is a skip, never a platform checkmark',()=>{
+  const h=createHarness(),q=course();q.lessons[0].expired=true;
+  h.page(q,origin).api.start();h.page(q,h.opened[0].url).boot();
+  assert.equal(h.state.run.status,'complete');assert.match(h.state.run.message,/1 节过期/);
+  assert.equal(h.state.catalog[key].lessons[0].videoCompletion,'incomplete');
+});
+test('unreadable lessons remain visible without joining playback',()=>{
+  const g=createHarness().page(course(),origin).api.lessonGroups([{...lesson,videoCompletion:'unknown'}]);
+  assert.equal(g.displayed.length,1);assert.equal(g.queue.length,0);
+});
+test('unrecognized destructive prompts remain manual even with consent',async()=>{
+  const {worker,h}=playingFixture();useAttendance(worker,readyUnit());await worker.api.poll();
+  h.values.set('kyungnam-round-confirm',h.state.run.token);
+  let calls=0;worker.window.manual=()=>{calls++;return true;};
+  for(const text of ['是否清空学习记录？','Remove this video from your course?','학습 기록을 지우시겠습니까?'])worker.window.confirm(text);
+  assert.equal(calls,3);
+});
+
+test('theme follows the system by default and explicit choices override it',()=>{
+  const {api}=createHarness().page(course(),origin);
+  for(const dark of [true,false]){
+    for(const choice of [undefined,'system','invalid'])assert.equal(api.theme(choice,dark),dark?'dark':'light');
+    for(const choice of ['light','dark'])assert.equal(api.theme(choice,dark),choice);
+  }
+  for(const lang of ['zh','en','ko']){
+    api.lang.set(lang);
+    for(const key of ['label','system','dark','light'])assert.notEqual(api.lang.t('theme.'+key),'theme.'+key);
+  }
 });

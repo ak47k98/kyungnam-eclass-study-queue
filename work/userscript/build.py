@@ -5,7 +5,7 @@ root=Path(__file__).resolve().parent
 base=root.parent/'extension'
 out=root.parent.parent/'outputs'
 out.mkdir(exist_ok=True)
-version='0.4.7'
+version='0.4.10'
 # 更新地址只从本地读取，避免随仓库公开：
 #   1) 环境变量 KY_UPDATE_BASE（设为空字符串可强制生成无更新地址的干净版本）
 #   2) work/userscript/local.config.json 的 updateBase 字段（该文件已加入 .gitignore）
@@ -40,7 +40,7 @@ actions=actions[:actions.index('let kyConfirmInstalled')]+'''function kyArmConfi
 '''+actions[actions.index('function clickCourseCard'):]
 if 'chrome.' in actions: raise RuntimeError('Userscript still depends on Chrome extension APIs')
 html=(base/'dashboard.html').read_text().split('<body>',1)[1].split('<script type="module"',1)[0]
-html=re.sub(r'<section class="connection">.*?</section>','<section class="connection"><span data-ky="connection.note">在原课程页面读取；运行时新建一个油猴工作窗口。</span><div class="lang-switch" role="group" aria-label="语言"><button type="button" id="lang-zh">中文</button><button type="button" id="lang-en">English</button><button type="button" id="lang-ko">한국어</button></div></section>',html,flags=re.S)
+html=re.sub(r'<section class="connection">.*?</section>','<section class="connection"><span data-ky="connection.note">在原课程页面读取；运行时新建一个油猴工作窗口。</span><div class="lang-switch" role="group" aria-label="语言"><button type="button" id="lang-zh">中文</button><button type="button" id="lang-en">English</button><button type="button" id="lang-ko">한국어</button></div><label class="theme-picker"><span data-ky="theme.label">外观</span><select id="ky-theme"><option value="system" data-ky="theme.system">跟随系统</option><option value="light" data-ky="theme.light">浅色</option><option value="dark" data-ky="theme.dark">深色</option></select></label></section>',html,flags=re.S)
 css=(base/'dashboard.css').read_text()+'\n'+(base/'dashboard-extra.css').read_text()
 css=css.replace(':root{',':host{')
 css+='\n.ky-panel[hidden]{display:none}.ky-panel{position:fixed;inset:0;z-index:2147483647;overflow:auto;background:#f4f6f4;color:#172e2b}.ky-layout{display:flex;min-height:100vh}.ky-close{position:fixed;right:18px;top:8px;z-index:2147483647;background:#1f5640;color:white;padding:7px 12px}.ky-float{position:fixed;right:22px;bottom:24px;z-index:2147483646;background:#1f5640;color:white;border:1px solid #82a27e;box-shadow:0 4px 18px #0002;padding:13px 19px;border-radius:24px;font-size:13px;cursor:pointer}.sidebar a{pointer-events:none}.lang-switch{display:flex;gap:6px;margin-left:8px}.lang-switch button{border:1px solid #d7e1d5;background:#fff;color:#335b44;border-radius:7px;padding:7px 10px;font:inherit;font-size:11px;cursor:pointer}.lang-switch button.selected{background:#1f5640;border-color:#1f5640;color:#fff}'
@@ -72,6 +72,7 @@ UPDATE_LINES// @description  仅播放未完成视频；当前/全局课程切�
 // @grant        window.close
 // ==/UserScript==
 '''.replace('VERSION',version).replace('UPDATE_LINES',update_lines)
+css+='\n'+(root/'theme.css').read_text()
 ui=(root/'ui.js').read_text()
 parts=[module('model.mjs'),module('adapter.mjs'),module('decisions.mjs'),actions,'const KY_VERSION='+json.dumps(version)+';','const KY_HTML='+json.dumps(html,ensure_ascii=False)+';','const KY_CSS='+json.dumps(css,ensure_ascii=False)+';',(root/'i18n.js').read_text(),(root/'runtime.js').read_text(),(root/'review.js').read_text(),(root/'titles.js').read_text(),ui,'kyBoot();']
 script=header+'\n(function(){\n\'use strict\';\n'+ '\n\n'.join(parts)+'\n})();\n'

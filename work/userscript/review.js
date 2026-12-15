@@ -3,6 +3,7 @@ const kyResultKey=(r,id=r.unitId)=>JSON.stringify([r.courseKey,r.lessonId,id]);
 function kyPending(r){
   r.results??={};
   const key=kyResultKey(r);
+  if(r.results[key]?.status==='retrying')r.results[key].status='pending';
   r.results[key]??={courseKey:r.courseKey,lessonId:r.lessonId,unitId:r.unitId,title:r.before?.title,status:'pending'};
 }
 let kyChecking=false;
@@ -48,7 +49,9 @@ function kyInstallDialogGuard(){
     const opening=page.kind==='detail'&&page.lessonId===r.lessonId&&r.phase==='opening';
     const known=kyConfirmPolicies.some(p=>p.until>=Date.now()&&p.match(text));
     const safe=(opening||exiting)&&Date.now()-(exiting?r.exitClickAt:r.changedAt)<30000&&text.length>0&&text.length<300&&!kySensitive.test(text)&&!/(https?:|www\.)/i.test(text);
-    const routine=/강의|학습|동영상|수강|재생|차시|출석|课程|视频|播放|学习|课时|lesson|lecture|video|playback|learning/i.test(text);
+    const routine=exiting
+      ? /^(?:end this (?:video|lesson)|结束(?:本节)?(?:视频|学习)|(?:학습|수강)을 종료하시겠습니까)[?？]$/i.test(text)
+      : /^(?:play this (?:video|lesson)|播放(?:本节)?视频|(?:학습|수강)을 시작하시겠습니까)[?？]$/i.test(text);
     if(safe&&(known||(kyEnabled(r)&&routine&&!kyStopRequested(r)))){
       kyLog(r,kyT('accepted')+' · '+r.phase);kySave(state);return true;
     }
@@ -60,7 +63,7 @@ function kyInstallDialogGuard(){
       if(kyOwn(live)&&live.token===r.token&&['running','stopping'].includes(live.status)){
         const now=Date.now(),elapsed=now-r.waitingAt;
         live.waitingAt=0;live.lastAlive=now;live.changedAt=now;
-        for(const k of ['stopAt','attendanceWaitStartedAt','attendanceLastProgressAt','lastMediaTick','courseClickAt'])if(live[k])live[k]+=elapsed;
+        for(const k of ['stopAt','attendanceWaitStartedAt','attendanceLastProgressAt','lastMediaTick','courseClickAt'])if(live[k])live[k]+=Math.min(elapsed,Math.max(0,now-live[k]));
         if(exiting)live.exitClickAt=now;
         if(!answer||/다른 기기|other device|其他设备/i.test(text)){live.status='error';kyLog(live,kyT('cancelled'));globalThis.__kyQueueController?.stop();}
         else kyLog(live,kyT('resume'));
