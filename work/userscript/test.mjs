@@ -7,7 +7,7 @@ import {randomUUID} from 'node:crypto';
 const file=new URL('../../outputs/kyungnam-study-queue.user.js',import.meta.url);
 const bundle=readFileSync(file,'utf8');
 const testBundle=bundle.replace(/kyBoot\(\);\s*\}\)\(\);\s*$/,
-  `const nativeExit=saveAndExit;globalThis.testApi={theme:kyResolvedTheme,restoreExit:()=>{saveAndExit=nativeExit;},start:kyStart,advance:kyAdvance,media:kyMedia,stop:kyStop,watchdog:kyParentWatchdog,
+  `const nativeExit=saveAndExit;globalThis.testApi={theme:kyResolvedTheme,restoreExit:()=>{saveAndExit=nativeExit;},start:kyStart,advance:kyAdvance,media:kyMedia,stop:kyStop,watchdog:kyParentWatchdog,retryOpen:kyRetryOpen,
     diagnosis:()=>({detail:kyTitleDetail,status:kyTitleStatus}),translate:kyTranslate,title:kyDisplayTitle,meta:kyLessonMeta,lessonGroups:kyLessonGroups,lang:{set:kySetLang,loc:kyLoc,t:kyT},ui:KY_UI,
     poll:()=>{const s=kyLoad();return kyPollAttendance(s,s.run,true);},parseUnit:kyParseUnitFragment,
     commit:kySave,reset:kyForceReset,setup(p){readLmsPage=()=>p;clickCourseCard=(key)=>testCommands.push(['course',key]);clickVideoUnit=(id,expired)=>testCommands.push(['unit',id,expired]);saveAndExit=()=>testCommands.push(['save']);installPlaybackController=c=>{globalThis.__kyQueueController={token:c.token,stop(){}};testCommands.push(['player',c]);};kyMountPanel=()=>{};},courseClick:fn=>{clickCourseCard=fn;},boot:kyBoot};\n})();`);
@@ -148,13 +148,15 @@ test('current mode needs a course page, even with courses on the portal home',()
   const h=createHarness(),home={kind:'home',courses:[{key,allowed:true}]};
   assert.throws(()=>h.page(home,origin+'/ilos/main/main_form.acl').api.start(),/当前课程模式/);
 });
-test('a stale non-owned queue is marked stopped so a new run can start',()=>{
-  const h=createHarness(),parent=h.page(course(),origin+'/ilos/cls/st/submain/submain_form.acl');parent.api.start();
-  h.state.run.lastAlive=Date.now()-301000;
-  h.page(course(),origin+'/ilos/cls/st/submain/submain_form.acl').api.advance();
-  assert.equal(h.state.run.status,'error');assert.match(h.state.run.message,/旧队列/);
-  h.page(course(),origin+'/ilos/cls/st/submain/submain_form.acl').api.start();
-  assert.equal(h.state.run.status,'running');
+test('stale observer must recheck and preserve the scene until a manual reset',()=>{
+  const h=createHarness(),p=h.page(course(),origin);p.api.start();
+  let now=Date.now();p.context.Date=class extends Date{static now(){return now;}};
+  now+=301000;p.api.advance();assert.equal(h.state.run.status,'running');
+  assert.throws(()=>p.api.start(),/已有队列/);
+  now+=14999;p.api.advance();assert.equal(h.state.run.status,'running');
+  now++;p.api.advance();assert.equal(h.state.run.status,'error');
+  assert.match(h.state.run.message,/心跳中断/);assert.throws(()=>p.api.start(),/强制重置/);
+  p.api.reset();p.api.start();assert.equal(h.state.run.status,'running');
 });
 
 test('media failure hands off to attendance wait instead of closing the worker',async()=>{
@@ -187,10 +189,14 @@ test('other-device prompts remain manual even with consent',()=>{
   assert.ok(prompted);assert.equal(h.state.run.waitingAt,0);
 });
 
-test('parent watchdog can close an unresponsive worker without claiming a saved completion',()=>{
-  const h=createHarness(),parent=h.page(course(),origin+'/ilos/cls/st/submain/submain_form.acl');parent.api.start();
-  h.state.run.lastAlive=Date.now()-121000;parent.api.watchdog();
-  assert.equal(h.state.run.status,'error');assert.equal(h.opened[0].handle.closed,true);assert.match(h.state.run.message,/保存结果未确认/);
+test('watchdog allows a grace interval then preserves an unresponsive worker for inspection',()=>{
+  const h=createHarness(),parent=h.page(course(),origin);parent.api.start();
+  let now=Date.now()+121000;parent.context.Date=class extends Date{static now(){return now;}};
+  parent.api.watchdog();
+  assert.equal(h.state.run.status,'running');now+=16000;parent.api.watchdog();
+  assert.equal(h.state.run.status,'error');assert.equal(h.opened[0].handle.closed,false);
+  assert.match(h.state.run.message,/保存结果未确认/);
+  parent.api.reset();assert.equal(h.opened[0].handle.closed,true);
 });
 
 test('a platform period restriction exits normally, retains the incomplete lesson and continues to the next one',async()=>{
@@ -862,4 +868,646 @@ test('theme follows the system by default and explicit choices override it',()=>
     api.lang.set(lang);
     for(const key of ['label','system','dark','light'])assert.notEqual(api.lang.t('theme.'+key),'theme.'+key);
   }
+});
+
+for(const [visibility,elapsed,threshold] of [['visible',60,45],['hidden',100,90]]){
+  test('pause survives '+elapsed+' seconds and even a late ready response, '+visibility,async()=>{
+    const {h,worker,saves}=playingFixture();
+    const {token,unitId}=h.state.run;
+    const m={type:'MEDIA_TICK',token,unitId,paused:true,mediaState:'paused',mediaTime:19,duration:90,
+      ended:false,readyState:4,errorCode:null,lastEvent:'pause',visibility,stalledSeconds:0,thresholdSeconds:threshold};
+    let resolve;
+    worker.context.__kyAttendanceReader=()=>new Promise(res=>{resolve=res;});
+    const reading=worker.api.poll();
+    worker.api.media(m);resolve(readyUnit());await reading;
+    let now=Date.now()+elapsed*1000;worker.context.Date=class extends Date{static now(){return now;}};
+    worker.api.media(m);worker.api.advance();assert.equal(saves(),0);
+    assert.equal(h.state.run.phase,'playing');assert.equal(h.state.run.mediaTime,19);
+    assert.equal(h.state.run.lastAlive,now);assert.equal(h.state.run.paused,true);
+    const trace=h.values.get('kyungnam-queue-diagnostics');
+    const paused=trace.rows.find(x=>x.media?.lastEvent==='pause');
+    assert.equal(paused.media.thresholdSeconds,threshold);assert.equal(paused.media.visibility,visibility);
+    assert.ok(!JSON.stringify(trace).includes(token));assert.ok(!JSON.stringify(trace).includes(h.state.run.ownerId));
+    useAttendance(worker,readyUnit());worker.api.media({...m,paused:false,mediaState:'playing',lastEvent:'playing',mediaTime:20});
+    await worker.api.poll();assert.equal(h.state.run.paused,false);assert.equal(saves(),1);
+  });
+}
+test('paused worker keeps monitoring without entering attendance wait and honors an explicit stop',()=>{
+  const {h,worker,parent,saves}=playingFixture();
+  worker.api.media({type:'MEDIA_TICK',token:h.state.run.token,unitId:'101',paused:true,mediaState:'paused',mediaTime:23});
+  h.state.run.lastMediaTick-=360000;worker.api.advance();assert.equal(h.state.run.phase,'playing');
+  parent.api.stop();worker.api.advance();assert.equal(saves(),1);assert.equal(h.state.run.phase,'stopping-save');
+});
+test('a diagnostic error never blocks saving or writes a simulated secret into diagnostics',async()=>{
+  const {h,worker,saves}=playingFixture(),set=worker.context.GM_setValue;
+  worker.context.GM_setValue=(k,v)=>{if(k==='kyungnam-queue-diagnostics')throw Error('secret');set(k,v);};
+  worker.api.media({type:'MEDIA_TICK',token:h.state.run.token,unitId:'101',mediaState:'playing',paused:false});
+  useAttendance(worker,readyUnit());await worker.api.poll();assert.equal(saves(),1);
+  assert.ok(!JSON.stringify(h.state.run.logs).includes('secret'));
+});
+test('save handoff diagnostics are ordered, bounded and exclude account and run identifiers',async()=>{
+  const {h,worker,tab}=playingFixture();useAttendance(worker,readyUnit());await worker.api.poll();
+  returnWithFreshDocument(h,detail(100),lesson.url,tab);
+  const traces=()=>h.values.get('kyungnam-queue-diagnostics').rows;
+  assert.deepEqual(traces().map(x=>x.event).filter(x=>['return-before-refresh','return-after-refresh','pending'].includes(x)),
+    ['return-before-refresh','return-after-refresh','pending']);
+  for(const row of traces()){
+    assert.equal(typeof row.own,'boolean');assert.ok(row.at&&row.page&&row.phase&&row.ageMs>=0);
+    assert.equal(typeof row.refresh,'boolean');
+  }
+  for(let i=0;i<21;i++)h.page(course(),origin).boot();
+  assert.equal(traces().length,50);
+  for(const text of [h.state.run.token,h.state.run.ownerId,key,lesson.id,origin])assert.ok(!JSON.stringify(traces()).includes(text));
+});
+test('an open exception rolls back the running flag',()=>{
+  const h=createHarness(),p=h.page(course(),origin);p.context.GM_openInTab=()=>{throw Error('blocked')};p.api.start();
+  assert.equal(h.state.run.status,'error');assert.equal(h.opened.length,0);
+});
+test('a pending pause beats the long media timeout and a late poll after sleep',async()=>{
+  const {h,worker,saves}=playingFixture();
+  const controller=worker.context.__kyQueueController;
+  const pending=()=>worker.api.media({type:'MEDIA_TICK',token:h.state.run.token,unitId:'101',paused:true,mediaState:'paused',mediaTime:31});
+  controller.syncPaused=()=>{pending();return true;};
+  h.state.run.lastMediaTick=Date.now()-351000;
+  worker.api.advance();assert.equal(h.state.run.phase,'playing');assert.equal(h.state.run.paused,true);
+  worker.api.media({type:'MEDIA_TICK',token:h.state.run.token,unitId:'101',mediaState:'playing',paused:false});
+  useAttendance(worker,readyUnit());await worker.api.poll();
+  assert.equal(saves(),0);assert.equal(h.state.run.paused,true);assert.equal(h.state.run.mediaTime,31);
+});
+
+// Exercise the native confirmation guard at the point where the platform may
+// ask about another device, before the player has opened.
+const openMessages={
+  device:'다른 기기나 브라우저에서 강의를 시청 중입니다.\n연결을 해제하고 시청 하시겠습니까?',
+  expired:'출석인정기간이 지나 출석시간으로 인정되지 않습니다.\n그래도 학습 하겠습니까?',
+  routine:'학습을 시작하시겠습니까?',
+  sensitive:'인증이 필요합니다. PRIVATE_AUTH',
+  unknown:'Continue with PRIVATE_CUSTOM?'
+};
+function openingFixture({hidden=false,focused=true,consent=true,unattended=false}={}){
+  const h=createHarness(),tab={},snapshot=detail(0);
+  const prefs={mode:'current',rate:1};
+  if(unattended!==null)prefs.unattended=unattended;
+  h.values.set('kyungnam-queue-settings',prefs);
+  const parent=h.page(course(),origin+'/ilos/cls/st/submain/submain_form.acl');
+  parent.boot();parent.api.start();
+  h.page(course(),h.opened[0].url,tab).boot();
+  const worker=h.page(snapshot,lesson.url,tab);
+  const visibility=(hidden,focused)=>{
+    worker.context.document={visibilityState:hidden?'hidden':'visible',hidden,hasFocus:()=>focused};
+    worker.window.document=worker.context.document;
+  };
+  visibility(hidden,focused);
+  worker.boot();
+  if(consent)h.values.set('kyungnam-round-confirm',h.state.run.token);
+  const clicks=()=>h.commands.filter(c=>c[0]==='unit').map(c=>c[1]);
+  assert.equal(h.state.run.phase,'opening');assert.deepEqual(clicks(),['101']);
+  let prompts=0;
+  const ask=(kind,answer)=>{
+    worker.window.manual=()=>{prompts++;return answer;};
+    return worker.window.confirm(openMessages[kind]);
+  };
+  return {h,worker,parent,snapshot,tab,ask,visibility,clicks,prompts:()=>prompts};
+}
+
+for(const answer of [true,false]){
+  test('a foreground device prompt respects the actual manual answer '+answer,()=>{
+    const {h,ask,prompts,clicks}=openingFixture();
+    assert.equal(ask('device',answer),answer);assert.equal(prompts(),1);
+    assert.equal(h.state.run.status,answer?'running':'stopped');
+    assert.equal(h.state.run.waitingAt,0);assert.ok(!h.state.run.openPrompt);
+    if(answer)assert.doesNotMatch(h.state.run.message,/已取消/);
+    assert.deepEqual(clicks(),['101']);
+  });
+}
+
+test('an explicit foreground cancellation of an unknown prompt stops without retry',()=>{
+  const {h,worker,ask,prompts,clicks}=openingFixture();
+  assert.equal(ask('unknown',false),false);assert.equal(prompts(),1);
+  assert.equal(h.state.run.status,'stopped');assert.ok(!h.state.run.openPrompt);
+  assert.equal(worker.api.retryOpen(),false);assert.deepEqual(clicks(),['101']);
+});
+
+for(const kind of ['device','sensitive','unknown','routine']){
+  test('a background '+kind+' prompt waits without replaying or leaking its text',()=>{
+    const {h,worker,parent,ask,visibility,clicks}=openingFixture({hidden:true,focused:false,consent:kind!=='routine'});
+    assert.equal(ask(kind,false),false);
+    assert.equal(h.state.run.status,'running');assert.equal(h.state.run.phase,'opening');
+    assert.equal(h.state.run.openPrompt?.kind,kind);assert.equal(h.state.run.waitingAt,0);
+    assert.equal(worker.api.retryOpen(),false);assert.equal(parent.api.retryOpen(),false);
+    const log=JSON.stringify([h.state.run.logs,h.state.run.openPrompt,h.values.get('kyungnam-queue-diagnostics')]);
+    assert.ok(!log.includes('PRIVATE_'));assert.ok(!log.includes(openMessages[kind].split('\n')[0]));
+    let now=Date.now()+351000;
+    for(const page of [worker,parent])page.context.Date=class extends Date{static now(){return now;}};
+    parent.api.watchdog();worker.api.advance();now+=16000;parent.api.watchdog();worker.api.advance();
+    assert.equal(h.state.run.status,'running');assert.equal(h.state.run.openPrompt?.kind,kind);
+    visibility(false,true);worker.api.advance();
+    assert.deepEqual(clicks(),['101']);assert.equal(h.opened[0].handle.closed,false);
+    worker.api.retryOpen();
+    assert.deepEqual(clicks(),['101','101']);assert.ok(!h.state.run.openPrompt);
+    assert.equal(worker.api.retryOpen(),false);assert.deepEqual(clicks(),['101','101']);
+  });
+}
+
+test('a visible but unfocused worker cannot infer cancellation or retry by itself',()=>{
+  const {h,worker,ask,visibility,clicks}=openingFixture({focused:false});
+  assert.equal(ask('device',false),false);assert.equal(h.state.run.openPrompt?.kind,'device');
+  assert.equal(worker.api.retryOpen(),false);assert.deepEqual(clicks(),['101']);
+  visibility(false,true);worker.api.retryOpen();assert.deepEqual(clicks(),['101','101']);
+});
+
+test('only the consenting run may auto-confirm a routine opening prompt',()=>{
+  for(const ownConsent of [true,false]){
+    const {h,ask,prompts}=openingFixture();
+    if(!ownConsent)h.values.set('kyungnam-round-confirm',randomUUID());
+    assert.equal(ask('routine',true),true);assert.equal(prompts(),ownConsent?0:1);
+    assert.equal(h.state.run.status,'running');assert.ok(!h.state.run.openPrompt);
+  }
+});
+
+test('an expired attendance period first reported on opening is skipped without playing',()=>{
+  const {h,worker,ask,prompts,clicks}=openingFixture();
+  assert.equal(ask('expired',true),false);assert.equal(prompts(),0);
+  worker.api.advance();
+  assert.equal(h.state.run.status,'running');assert.ok(!h.state.run.openPrompt);
+  assert.ok(h.state.run.ignored.includes(lesson.id)||h.state.run.issues.some(x=>x.lessonId===lesson.id));
+  assert.deepEqual(clicks(),['101']);
+});
+
+test('retry checks ownership, the current detail and the target unit again',()=>{
+  for(const [name,change] of Object.entries({
+    token:({h})=>{h.state.run.token=randomUUID();},
+    owner:({h})=>{h.state.run.ownerId=randomUUID();},
+    page:({snapshot})=>{snapshot.kind='course-list';},
+    course:({snapshot})=>{snapshot.courseKey='OTHER';},
+    lesson:({snapshot})=>{snapshot.lessonId='9000019';},
+    unit:({snapshot})=>{snapshot.units[0].id='999';},
+    complete:({snapshot})=>{snapshot.units[0].percent=100;},
+    phase:({h})=>{h.state.run.phase='verify';},
+    status:({h})=>{h.state.run.status='stopped';},
+    stop:({h})=>h.values.set('kyungnam-queue-stop-request',{token:h.state.run.token,at:Date.now()})
+  })){
+    const f=openingFixture({hidden:true,focused:false});
+    f.ask('device',false);assert.equal(f.h.state.run.openPrompt?.kind,'device');
+    f.visibility(false,true);change(f);
+    assert.equal(f.worker.api.retryOpen(),false,name);assert.deepEqual(f.clicks(),['101'],name);
+  }
+});
+
+for(const operation of ['stop','reset']){
+  test(operation+' can clear an unresolved opening prompt without opening the video',()=>{
+    const {h,worker,parent,ask,visibility,clicks}=openingFixture({hidden:true,focused:false});
+    ask('unknown',false);assert.equal(h.state.run.openPrompt?.kind,'unknown');
+    parent.api[operation]();worker.api.advance();visibility(false,true);
+    assert.equal(h.state.run.status,'stopped');assert.ok(!h.state.run.openPrompt);
+    assert.equal(worker.api.retryOpen(),false);assert.deepEqual(clicks(),['101']);
+    assert.equal(h.commands.some(c=>c[0]==='save'),false);
+  });
+}
+
+test('the answer to an old dialog cannot overwrite a newer run',()=>{
+  const {h,worker,parent}=openingFixture();
+  const previous=h.state.run.token;
+  worker.window.manual=()=>{parent.api.reset();parent.api.start();return false;};
+  assert.equal(worker.window.confirm(openMessages.device),false);
+  assert.notEqual(h.state.run.token,previous);assert.equal(h.state.run.status,'running');
+  assert.ok(!h.state.run.openPrompt);assert.equal(worker.api.retryOpen(),false);
+});
+
+test('a refreshed detail needs a fresh user click to retry a previously hidden prompt',()=>{
+  const {h,ask,tab,snapshot,clicks}=openingFixture({hidden:true,focused:false});
+  ask('device',false);
+  const fresh=h.page(snapshot,lesson.url,tab);
+  fresh.window.document=fresh.context.document={visibilityState:'visible',hidden:false,hasFocus:()=>true};
+  fresh.boot();fresh.api.advance();
+  assert.deepEqual(clicks(),['101']);assert.equal(h.state.run.openPrompt?.kind,'device');
+  fresh.api.retryOpen();assert.deepEqual(clicks(),['101','101']);
+});
+
+test('a combined expiry and authentication message is never silently discarded',()=>{
+  const {h,worker,clicks}=openingFixture();
+  let manual=0;worker.window.manual=()=>{manual++;return true;};
+  assert.equal(worker.window.confirm(openMessages.expired+'\n인증이 필요합니다.'),true);
+  assert.equal(manual,1);assert.equal(h.state.run.status,'running');
+  assert.ok(!h.state.run.ignored.includes(lesson.id));assert.deepEqual(clicks(),['101']);
+});
+
+test('a prompt unrelated to a held unit cannot clear its pending decision',()=>{
+  const {h,ask,visibility,clicks}=openingFixture({hidden:true,focused:false});
+  ask('device',false);visibility(false,true);
+  assert.equal(ask('unknown',true),true);
+  assert.equal(h.state.run.openPrompt.kind,'device');
+  assert.deepEqual(clicks(),['101']);
+});
+
+test('stopping during a manual opening prompt rejects the late affirmative answer',()=>{
+  const {h,parent,worker,clicks}=openingFixture();
+  worker.window.manual=()=>{parent.api.stop();return true;};
+  assert.equal(worker.window.confirm(openMessages.device),false);
+  worker.api.advance();
+  assert.equal(h.state.run.status,'stopped');assert.equal(h.state.run.waitingAt,0);
+  assert.equal(worker.api.retryOpen(),false);assert.deepEqual(clicks(),['101']);
+});
+
+test('a browser dialog failure keeps the unit available for a manual retry',()=>{
+  const {h,worker,clicks}=openingFixture();
+  worker.window.manual=()=>{throw Error('PRIVATE_FAILURE');};
+  assert.equal(worker.window.confirm(openMessages.unknown),false);
+  assert.equal(h.state.run.openPrompt.kind,'unknown');assert.equal(h.state.run.waitingAt,0);
+  assert.ok(!JSON.stringify([...h.values]).includes('PRIVATE_'));
+  assert.equal(worker.api.retryOpen(),true);assert.deepEqual(clicks(),['101','101']);
+});
+
+// A delayed device check retries the original lesson button, never the
+// platform confirmation. No timer here contacts the actual LMS.
+function unattendedOpening(options={}){
+  const f=openingFixture({hidden:true,focused:false,unattended:true,...options});
+  let now=Date.now();
+  for(const page of [f.parent,f.worker])page.context.Date=class extends Date{static now(){return now;}};
+  return {...f,now:()=>now,elapse(ms){now+=ms;},tick(ms=0){now+=ms;f.worker.api.advance();}};
+}
+
+test('new playback queues default to unattended device handling when no preference exists',()=>{
+  const f=unattendedOpening({unattended:null,hidden:false,focused:true});
+  assert.equal(f.ask('device',true),false);assert.equal(f.prompts(),0);
+  assert.equal(f.h.state.run.openPrompt?.retryAt,f.now()+60000);
+});
+
+for(const hidden of [true,false]){
+  for(const consent of [true,false]){
+    test('device conflicts never receive consent from unattended mode, hidden='+hidden+' consent='+consent,()=>{
+      const f=unattendedOpening({hidden,focused:!hidden,consent});
+      assert.equal(f.ask('device',true),false);
+      const r=f.h.state.run;
+      assert.equal(f.prompts(),0);assert.equal(r.status,'running');assert.equal(r.phase,'opening');
+      assert.equal(r.openPrompt?.kind,'device');assert.equal(r.openPrompt.retryAt,f.now()+60000);
+      assert.ok(!r.waitingAt);assert.deepEqual(f.clicks(),['101']);
+      assert.ok(!JSON.stringify([...f.h.values]).includes(openMessages.device.split('\n')[0]));
+    });
+  }
+}
+
+test('device retries use 60, 180 and 300 second delays and then require a manual decision',()=>{
+  const f=unattendedOpening();
+  let attempts=1;
+  for(const seconds of [60,180,300]){
+    assert.equal(f.ask('device',true),false);
+    const r=f.h.state.run;
+    assert.equal(r.openPrompt?.kind,'device');
+    assert.equal(r.openPrompt.retryAt,f.now()+seconds*1000);
+    f.tick(seconds*1000-1);
+    assert.equal(f.clicks().length,attempts);
+    f.parent.api.advance();f.parent.api.watchdog();f.tick(1);f.tick();
+    attempts++;
+    assert.deepEqual(f.clicks(),Array(attempts).fill('101'));
+    assert.ok(!f.h.state.run.openPrompt);
+    assert.equal(f.h.state.run.status,'running');
+  }
+  assert.equal(f.ask('device',true),false);
+  const final=f.h.state.run.openPrompt;
+  assert.equal(final?.kind,'device');assert.ok(!final.retryAt);assert.ok(!final.deferAt);
+  for(const delay of [351000,3600000,3600000]){f.tick(delay);f.parent.api.watchdog();}
+  assert.equal(f.h.state.run.status,'running');assert.equal(f.h.state.run.openPrompt?.kind,'device');
+  assert.equal(f.prompts(),0);assert.equal(f.clicks().length,4);
+  f.visibility(false,true);assert.equal(f.worker.api.retryOpen(),true);
+  assert.equal(f.ask('device',true),true);assert.equal(f.prompts(),1);
+  assert.equal(f.clicks().length,5);assert.ok(!f.h.state.run.openPrompt);
+});
+
+test('the first wake after a long sleep performs at most one due retry and schedules from the new conflict',()=>{
+  const f=unattendedOpening();
+  f.ask('device',true);f.elapse(900000);
+  f.parent.api.watchdog();f.parent.api.advance();
+  assert.deepEqual(f.clicks(),['101']);
+  f.tick();f.tick();f.tick();assert.deepEqual(f.clicks(),['101','101']);
+  f.elapse(1800);assert.equal(f.ask('device',true),false);
+  assert.equal(f.h.state.run.openPrompt?.retryAt,f.now()+180000);
+  f.tick(179999);assert.equal(f.clicks().length,2);
+  f.tick(1);assert.deepEqual(f.clicks(),['101','101','101']);assert.equal(f.prompts(),0);
+});
+
+for(const answer of [false,true]){
+  test('an explicit foreground retry yields the next device prompt to the user, answer='+answer,()=>{
+    const f=unattendedOpening();
+    f.ask('device',true);f.tick(5000);
+    assert.equal(f.worker.api.retryOpen(),false);assert.equal(f.parent.api.retryOpen(),false);
+    f.visibility(false,true);
+    assert.equal(f.worker.api.retryOpen(),true);assert.equal(f.worker.api.retryOpen(),false);
+    assert.deepEqual(f.clicks(),['101','101']);
+    f.elapse(750);assert.equal(f.ask('device',answer),answer);
+    assert.equal(f.prompts(),1);assert.ok(!f.h.state.run.openPrompt);
+    assert.equal(f.h.state.run.status,answer?'running':'stopped');
+    f.tick(60000);assert.equal(f.clicks().length,2);
+  });
+}
+
+test('a due device retry does not click if ownership, target, progress or stop intent changed',()=>{
+  for(const [name,change] of Object.entries({
+    stop:f=>f.parent.api.stop(),
+    reset:f=>f.parent.api.reset(),
+    stopRequest:f=>f.h.values.set('kyungnam-queue-stop-request',{token:f.h.state.run.token,at:f.now()}),
+    run:f=>{f.h.state.run.token=randomUUID();},
+    owner:f=>{f.h.state.run.ownerId=randomUUID();},
+    url:f=>{f.worker.location.href=origin+'/ilos/main/main_form.acl';},
+    course:f=>{f.snapshot.courseKey='ANOTHER';},
+    detail:f=>{f.snapshot.kind='course-list';},
+    lesson:f=>{f.snapshot.lessonId='9000002';},
+    missing:f=>{f.snapshot.units=[];},
+    unit:f=>{f.snapshot.units[0].id='102';},
+    unreadable:f=>{f.snapshot.units[0].percent=null;},
+    complete:f=>{f.snapshot.units[0].percent=100;},
+    expired:f=>{f.h.state.run.lessonExpired=true;}
+  })){
+    const f=unattendedOpening();
+    f.ask('device',true);f.elapse(59999);change(f);f.tick(1);f.tick(180000);
+    assert.deepEqual(f.clicks(),['101'],name);assert.equal(f.prompts(),0,name);
+    assert.equal(f.h.commands.some(c=>c[0]==='save'),false,name);
+  }
+});
+
+test('only the matching round can auto-confirm an unattended routine opening',()=>{
+  for(const consent of ['current','missing','stale']){
+    const f=unattendedOpening({consent:consent==='current'});
+    if(consent==='stale')f.h.values.set('kyungnam-round-confirm',randomUUID());
+    assert.equal(f.ask('routine',true),consent==='current');
+    assert.equal(f.prompts(),0);
+    const r=f.h.state.run;
+    if(consent==='current')assert.ok(!r.openPrompt);
+    else{
+      assert.equal(r.openPrompt?.kind,'routine');
+      assert.equal(r.openPrompt.deferAt,f.now()+30000);assert.ok(!r.openPrompt.retryAt);
+      f.tick(29999);assert.deepEqual(f.clicks(),['101']);
+      assert.equal(f.h.state.run.openPrompt?.kind,'routine');
+    }
+  }
+});
+
+test('an unrecognized or sensitive prompt never schedules automatic clicks or deferral',()=>{
+  for(const text of [openMessages.unknown,openMessages.sensitive,
+    openMessages.device+'\n'+openMessages.sensitive,
+    openMessages.routine+'\n로그인 후 다시 시도해주세요.',
+    'Sign in to continue on another device. PRIVATE_LOGIN']){
+    const f=unattendedOpening();
+    let manual=0;
+    f.worker.window.manual=()=>{manual++;return false;};
+    assert.equal(f.worker.window.confirm(text),false);assert.equal(manual,1);
+    const prompt=f.h.state.run.openPrompt;
+    assert.ok(prompt);assert.ok(!prompt.retryAt);assert.ok(!prompt.deferAt);
+    f.tick(60000);f.tick(351000);f.tick(3600000);
+    assert.deepEqual(f.clicks(),['101']);assert.equal(f.h.state.run.status,'running');
+    assert.ok(!JSON.stringify([...f.h.values]).includes('PRIVATE_'));
+  }
+});
+
+test('a different unit or lesson in the same course never starts the controller',()=>{
+  for(const extra of [{unitId:'102'},{lessonId:'9000002'},{identityConflict:true}]){
+    const {h,tab,parent}=unattendedOpening();
+    const player=h.page({kind:'player',courseKey:key,...extra},origin+'/ilos/cls/st/online/online_learning_form.acl',tab);
+    player.boot();player.api.advance();parent.api.watchdog();
+    assert.equal(h.state.run.status,'error');assert.equal(h.state.run.interrupted,true);
+    assert.match(h.state.run.message,/编号/);assert.equal(h.closeCount,0);
+    assert.equal(h.opened[0].handle.closed,false);
+    assert.ok(!h.commands.some(c=>c[0]==='player'||c[0]==='save'));
+  }
+});
+
+test('a player changing its unit after load cannot trigger normal or stop-and-save exits',async()=>{
+  for(const stop of [false,true]){
+    const {h,parent,worker,snapshot,saves}=playingFixture();
+    snapshot.unitId='102';
+    if(stop){parent.api.stop();worker.api.advance();}
+    else{useAttendance(worker,readyUnit());await worker.api.poll();}
+    assert.equal(saves(),0);assert.equal(h.state.run.interrupted,true);
+    assert.equal(h.closeCount,0);
+  }
+});
+
+test('a slow matching player that has already opened after sleep is not discarded',()=>{
+  const {h,tab}=unattendedOpening();h.state.run.changedAt-=351000;
+  const player=h.page({kind:'player',courseKey:key,unitId:'101',lessonId:lesson.id},origin+'/ilos/cls/st/online/online_learning_form.acl',tab);
+  player.boot();
+  assert.equal(h.state.run.phase,'playing');assert.equal(h.state.run.status,'running');
+  assert.equal(h.commands.filter(c=>c[0]==='player').length,1);
+});
+
+test('enabling routine confirmation while waiting retries the original unit once',()=>{
+  const f=unattendedOpening({consent:false});
+  f.ask('routine',true);f.tick(1000);
+  f.h.values.set('kyungnam-round-confirm',f.h.state.run.token);
+  f.tick(2000);f.tick(2000);
+  assert.deepEqual(f.clicks(),['101','101']);assert.equal(f.ask('routine',false),true);
+  assert.equal(f.prompts(),0);assert.equal(f.h.state.run.openPrompt,undefined);
+});
+
+test('a device retry resumes normally if the previous viewing session has ended',()=>{
+  const f=unattendedOpening();
+  f.ask('device',false);f.tick(60000);
+  const player=f.h.page({kind:'player',courseKey:key,unitId:'101',lessonId:lesson.id},origin+'/ilos/cls/st/online/online_learning_form.acl',f.tab);
+  player.boot();
+  assert.equal(f.h.state.run.phase,'playing');assert.equal(f.h.state.run.openPrompt,undefined);
+  assert.equal(f.prompts(),0);assert.deepEqual(f.clicks(),['101','101']);
+});
+
+// A hidden detail page retried twice after the device was released. The new
+// player was already rendering, but had no #kyq-worker fragment and its first
+// tab callback did not identify an owner. Keep the run and tab stores separate.
+function retryPlayer(){
+  const f=unattendedOpening({consent:false});
+  for(const ms of [66000,239000]){
+    assert.equal(f.ask('device',false),false);
+    f.tick(ms);
+  }
+  assert.deepEqual(f.clicks(),['101','101','101']);
+  assert.equal(f.h.state.run.openPrompt,undefined);
+  f.elapse(2042);
+  const url=origin+'/ilos/cls/st/online/online_learning_form.acl';
+  const snapshot={kind:'player',courseKey:key,lessonId:lesson.id,unitId:'101'};
+  const player=f.h.page(snapshot,url,{}),timers=new Map(),listeners=new Map();
+  const ctx=player.context;
+  ctx.Date=f.worker.context.Date;
+  ctx.document={visibilityState:'hidden',hidden:true,hasFocus:()=>false};
+  player.window.document=ctx.document;
+  player.window.addEventListener=(type,fn)=>{
+    if(!listeners.has(type))listeners.set(type,[]);
+    listeners.get(type).push(fn);
+  };
+  let id=0;
+  ctx.setTimeout=(fn,delay)=>{timers.set(++id,{fn,at:f.now()+delay});return id;};
+  ctx.clearTimeout=id=>timers.delete(id);
+  function wake(ms=0){
+    f.elapse(ms);
+    for(const [id,t] of [...timers]){
+      if(t.at>f.now()||!timers.delete(id))continue;
+      t.fn();
+    }
+    player.api.advance();
+  }
+  return {...f,player,wake,run:()=>f.h.state.run,
+    hide(){for(const fn of listeners.get('pagehide')||[])fn({type:'pagehide',persisted:false});},
+    actions:()=>f.h.commands.filter(([name])=>name==='player'||name==='save'),
+    trace:()=>f.h.values.get('kyungnam-queue-diagnostics').rows};
+}
+
+for(const asleep of [false,true]){
+  test('player identity after device retries recovers on a matching tab read, suspended='+asleep,()=>{
+    const f=retryPlayer(),owner=f.run().ownerId;
+    f.player.boot();
+    assert.equal(f.run().phase,'opening');assert.deepEqual(f.actions(),[]);
+    assert.ok(f.trace().some(x=>x.event==='tab-callback'&&x.page==='player'&&x.phase==='opening'&&!x.own));
+    if(asleep){
+      f.elapse(351000);f.parent.api.watchdog();
+      assert.equal(f.run().status,'running');
+    }
+    Object.assign(f.player.tab,f.tab);
+    f.wake(2000);
+    assert.equal(f.run().phase,'playing');assert.equal(f.run().ownerId,owner);
+    f.player.api.media({type:'MEDIA_TICK',token:f.run().token,unitId:'101',mediaState:'playing',actualRate:1,mediaTime:76});
+    assert.equal(f.run().mediaTime,76);assert.equal(f.run().lastAlive,f.now());
+    f.wake(16000);f.parent.api.watchdog();
+    assert.equal(f.run().status,'running');assert.equal(f.h.opened[0].handle.closed,false);
+    assert.deepEqual(f.actions().map(([name])=>name),['player']);
+  });
+}
+
+for(const kind of ['missing','manager','other owner','other run']){
+  test('player identity after device retries cannot be inferred from matching video alone, '+kind,()=>{
+    const f=retryPlayer(),{ownerId,lastAlive}=f.run();
+    if(kind==='manager')Object.assign(f.player.tab,f.parent.tab);
+    if(kind==='other owner')Object.assign(f.player.tab,f.tab,{kyQueueId:randomUUID()});
+    if(kind==='other run')Object.assign(f.player.tab,f.tab,{kyQueueToken:randomUUID()});
+    const before=structuredClone(f.player.tab);
+    f.player.boot();
+    for(let i=0;i<5;i++)f.wake(2000);
+    assert.deepEqual(f.player.tab,before);assert.equal(f.run().ownerId,ownerId);
+    assert.equal(f.run().lastAlive,lastAlive);assert.equal(f.run().phase,'opening');
+    f.elapse(351000);f.parent.api.watchdog();
+    f.elapse(16000);f.parent.api.watchdog();
+    assert.equal(f.run().interrupted,true);assert.equal(f.h.opened[0].handle.closed,false);
+    assert.deepEqual(f.actions(),[]);assert.equal(f.h.closeCount,0);
+  });
+}
+
+for(const change of ['new run','departed document']){
+  test('player identity after device retries ignores a delayed callback for a '+change,()=>{
+    const f=retryPlayer();
+    let deliver;
+    f.player.context.GM_getTab=fn=>{deliver=fn;};
+    f.player.boot();
+    if(change==='new run')Object.assign(f.run(),{token:randomUUID(),ownerId:randomUUID(),startedAt:f.now()});
+    else f.hide();
+    const before=structuredClone(f.run());
+    deliver(structuredClone(f.tab));f.wake(2000);
+    assert.deepEqual(f.actions(),[]);assert.deepEqual(f.run(),before);
+    assert.equal(f.h.closeCount,0);assert.equal(f.h.opened[0].handle.closed,false);
+  });
+}
+
+for(const [change,replace] of Object.entries({
+  'new run':()=>({token:randomUUID(),ownerId:randomUUID()}),
+  'reassigned worker':()=>({ownerId:randomUUID()}),
+  'different lesson':()=>({lessonId:'9000002'}),
+  'different video':()=>({unitId:'102'})
+})){
+  test('player identity after device retries cannot bind an old document to a '+change,()=>{
+    const f=retryPlayer();
+    f.player.boot();
+    const r=Object.assign(f.run(),replace());
+    // Even legitimate metadata for the new target cannot authorize this page.
+    Object.assign(f.player.tab,{kyQueueToken:r.token,kyQueueId:r.ownerId});
+    const before=structuredClone(r);
+    f.wake(2000);f.wake(5000);
+    assert.deepEqual(f.actions(),[]);assert.deepEqual(f.run(),before);
+    assert.equal(f.h.closeCount,0);
+  });
+}
+
+test('a stale player callback cannot claim a different phase after an empty response',()=>{
+  const f=retryPlayer();
+  f.player.boot();
+  Object.assign(f.player.tab,f.tab);
+  f.run().phase='verify';
+  const before=structuredClone(f.run());
+  f.wake(2000);
+  assert.deepEqual(f.run(),before);assert.deepEqual(f.actions(),[]);
+});
+
+test('a new attempt refreshes existing tab metadata before a retried opening',()=>{
+  const f=unattendedOpening({consent:false});
+  const identity=structuredClone(f.tab);
+  assert.equal(f.ask('device',false),false);
+  for(const field of Object.keys(f.tab))delete f.tab[field];
+  f.tick(66000);
+  assert.deepEqual(f.tab,identity);
+  assert.deepEqual(f.clicks(),['101','101']);
+  const page=f.h.page({kind:'player',courseKey:key,lessonId:lesson.id,unitId:'101'},origin+'/ilos/cls/st/online/online_learning_form.acl',f.tab);
+  page.boot();
+  assert.equal(f.h.state.run.phase,'playing');
+});
+
+test('a failed tab refresh is visible and does not manufacture a new owner',()=>{
+  const f=unattendedOpening({consent:false});
+  const owner=f.h.state.run.ownerId;
+  f.worker.context.GM_saveTab=()=>{throw Error('test only');};
+  f.ask('device',false);f.tick(66000);
+  assert.equal(f.h.state.run.ownerId,owner);
+  const trace=f.h.values.get('kyungnam-queue-diagnostics').rows;
+  assert.ok(trace.some(x=>x.event==='tab-refresh-failed'));
+  assert.ok(!JSON.stringify(trace).includes(owner));
+});
+
+test('a player that never receives its identity stops after bounded retries',()=>{
+  const f=retryPlayer();
+  let reads=0;
+  f.player.context.GM_getTab=fn=>{reads++;fn({});};
+  f.player.boot();
+  for(let i=0;i<75;i++)f.wake(2000);
+  assert.equal(reads,8);assert.equal(f.actions().length,0);
+  assert.equal(f.trace().filter(x=>x.event==='tab-missing').length,8);
+});
+
+test('a late reply can bind an unclaimed launch once but cannot replace a previously claimed worker',()=>{
+  const h=createHarness();
+  h.page(course(),origin+'/ilos/cls/st/submain/submain_form.acl').api.start();
+  const fresh=h.page(course(),h.opened[0].url);
+  let deliver;
+  fresh.context.GM_getTab=cb=>{deliver=cb;};
+  fresh.boot();fresh.timers[0]();
+  assert.equal(h.commands.length,0);
+  deliver({});
+  assert.equal(h.state.run.ownerId,fresh.tab.kyQueueId);
+  assert.ok(h.state.run.ownerId);
+  const before=structuredClone(h.state.run);
+  h.page(course(),h.opened[0].url).boot();
+  assert.deepEqual(h.state.run,before);
+  assert.equal(h.commands.length,1);
+});
+
+test('a timed-out empty response cannot cancel a later valid owner reply',()=>{
+  const f=retryPlayer(),replies=[];
+  f.player.context.GM_getTab=fn=>replies.push(fn);
+  f.player.boot();f.wake(5100);f.wake(1500);
+  assert.equal(replies.length,2);
+  replies[0]({});replies[1](structuredClone(f.tab));
+  f.wake(2000);
+  assert.equal(f.run().phase,'playing');
+  assert.equal(f.actions().length,1);
+  assert.equal(replies.length,2);
+});
+
+test('an owner reply for an earlier attempt at the same unit is ignored',()=>{
+  const f=retryPlayer();
+  f.player.boot();
+  f.run().changedAt++;
+  Object.assign(f.player.tab,f.tab);
+  f.wake(2000);
+  assert.deepEqual(f.actions(),[]);
+  assert.equal(f.run().phase,'opening');
+});
+
+test('a manager tab with stale worker fields never starts the player',()=>{
+  const f=retryPlayer();
+  Object.assign(f.player.tab,f.tab,{kyManagerToken:f.run().token});
+  f.player.boot();f.wake(2000);
+  assert.deepEqual(f.actions(),[]);
+  assert.equal(f.run().phase,'opening');
 });

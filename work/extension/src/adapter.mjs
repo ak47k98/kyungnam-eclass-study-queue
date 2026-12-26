@@ -38,7 +38,24 @@ export function readLmsPage() {
     // This message remains in the DOM even when a playable video is shown.
     // Only a visible restriction cover can block playback.
     const blockedReason = visible(cover) && text(cover).includes('학습 기간이 아닙니다.') ? '平台提示不在学习期间，无法播放此课时。' : null;
-    return {kind: 'player', courseKey, blockedReason};
+    // The frame can still be blank during initialization. Compare only
+    // concrete same-origin lesson and unit numbers, never retain a frame URL.
+    const lessons=new Set(),units=new Set();
+    const identify=raw=>{
+      if(!raw)return;
+      let url;
+      try{url=new URL(raw,location.origin);}catch{return;}
+      if(url.origin!==location.origin||!/^\/ilos\/cls\/st\/online\/online_(?:learning|view_check)\.acl$/.test(url.pathname))return;
+      for(const [name,value] of url.searchParams){
+        if(!/^\d+$/.test(value))continue;
+        if(name.toLowerCase()==='lecture_weeks')lessons.add(value);
+        if(name.toLowerCase()==='link_seq')units.add(value);
+      }
+    };
+    identify(document.querySelector('iframe#accessone_iframe')?.getAttribute?.('src'));
+    try{identify(document.querySelector('#contentViewer')?.contentWindow?.location?.href);}catch{}
+    return {kind:'player',courseKey,blockedReason,lessonId:[...lessons][0],unitId:[...units][0],
+      identityConflict:lessons.size>1||units.size>1};
   }
   if (location.pathname.endsWith('/activity_form.acl') && new URL(location.href).searchParams.get('m') === 'lecture_weeks') {
     const seconds = str => { const p = str.match(/\d+(?::\d+){1,2}/)?.[0].split(':').map(Number); return p ? p.reduce((s,n)=>s*60+n,0) : null; };

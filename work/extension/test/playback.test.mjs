@@ -152,12 +152,12 @@ test('media stall retries play once, reloads once, then stops',async()=>{
   }finally{globalThis.__kyQueueController?.stop();delete globalThis.__kyQueueController;Object.assign(globalThis,original);}
 });
 
-test('a transient background AbortError resumes the same video once',async()=>{
+for(const paused of [true,false])test('AbortError retries only when the media is not paused, paused='+paused,async()=>{
   const original={document:globalThis.document,chrome:globalThis.chrome};
   const calls=[];
   class Media extends EventTarget{
     constructor(){super();Object.assign(this,{isConnected:true,readyState:4,currentTime:0,duration:10,ended:false,paused:true,plays:0});}
-    async play(){if(++this.plays===1)throw Object.assign(Error('interrupted'),{name:'AbortError'});this.paused=false;}
+    async play(){this.paused=paused;if(++this.plays===1)throw Object.assign(Error('interrupted'),{name:'AbortError'});}
     pause(){this.paused=true;}
   }
   const v=new Media();
@@ -166,8 +166,100 @@ test('a transient background AbortError resumes the same video once',async()=>{
   try{
     installPlaybackController({token:'background',unitId:'101',rate:1,startedAt:Date.now()});
     await new Promise(resolve=>setImmediate(resolve));
-    assert.equal(v.plays,2);assert.equal(v.paused,false);
-    assert.equal(calls.filter(x=>x.type==='MEDIA_RETRY').length,1);
+    assert.equal(v.plays,paused?1:2);assert.equal(v.paused,paused);
+    assert.equal(calls.filter(x=>x.type==='MEDIA_RETRY').length,paused?0:1);
+    if(paused)assert.equal(calls.at(-1).mediaState,'paused');
     assert.equal(calls.some(x=>x.type==='MEDIA_ERROR'),false);
   }finally{globalThis.__kyQueueController?.stop();delete globalThis.__kyQueueController;Object.assign(globalThis,original);}
+});
+
+function simulatePlayer(t,visibility='visible'){
+  const original={document:globalThis.document,chrome:globalThis.chrome,setInterval:globalThis.setInterval,clearInterval:globalThis.clearInterval,Date:globalThis.Date};
+  let tick,now=original.Date.now(),reloads=0;
+  const calls=[];
+  class Media extends EventTarget{
+    constructor(){super();Object.assign(this,{isConnected:true,readyState:4,playbackRate:1,currentTime:12,duration:150,ended:false,paused:true,plays:0});}
+    play(){this.plays++;this.paused=false;return Promise.resolve();}
+    pause(){this.paused=true;}
+  }
+  let media=new Media();
+  const inner={querySelector:()=>null,querySelectorAll:s=>s==='video'?[media]:[]};
+  const frame={contentDocument:inner,contentWindow:{location:{reload(){reloads++;}}}};
+  globalThis.document={visibilityState:visibility,querySelector:s=>s==='#contentViewer'?frame:null,querySelectorAll:()=>[]};
+  globalThis.chrome={runtime:{sendMessage:async m=>calls.push(m)}};
+  globalThis.Date=class extends original.Date{static now(){return now;}};
+  globalThis.setInterval=f=>{tick=f;return 123;};globalThis.clearInterval=()=>{};
+  t.after(()=>{globalThis.__kyQueueController?.stop();delete globalThis.__kyQueueController;Object.assign(globalThis,original);});
+  installPlaybackController({token:'simulation',unitId:'101',rate:1,startedAt:now});
+  return {media,calls,get reloads(){return reloads;},advance(seconds){now+=seconds*1000;return tick();},
+    replace(){media.isConnected=false;media=new Media();return media;}};
+}
+
+for(const [visibility,duration,threshold] of [['visible',60,45],['hidden',100,90]]){
+  test(visibility+' pause for '+duration+'s holds position and resets the clock on playing',async t=>{
+    const p=simulatePlayer(t,visibility),v=p.media;
+    v.pause();v.dispatchEvent(new Event('pause'));
+    assert.equal(p.calls.at(-1).mediaState,'paused');assert.equal(p.calls.at(-1).lastEvent,'pause');
+    for(let sec=0;sec<duration;sec+=2)await p.advance(2);
+    assert.equal(v.plays,1);assert.equal(p.reloads,0);assert.equal(v.currentTime,12);
+    assert.ok(p.calls.every(m=>m.type==='MEDIA_TICK'));
+    assert.ok(p.calls.slice(1).every(m=>m.paused&&m.mediaState==='paused'&&m.mediaTime===12&&m.stalledSeconds===0&&m.visibility===visibility&&m.thresholdSeconds===threshold));
+    v.paused=false;v.dispatchEvent(new Event('playing'));
+    assert.equal(p.calls.at(-1).mediaState,'playing');assert.equal(p.calls.at(-1).lastEvent,'playing');
+    await p.advance(threshold-1);v.currentTime=14;await p.advance(2);
+    assert.equal(p.calls.at(-1).mediaTime,14);assert.equal(p.calls.at(-1).stalledSeconds,0);
+    assert.equal(v.plays,1);assert.equal(p.reloads,0);
+    assert.ok(p.calls.every(m=>m.type==='MEDIA_TICK'));
+  });
+  test(visibility+' unpaused stall preserves actual time and threshold in diagnostics',async t=>{
+    const p=simulatePlayer(t,visibility);
+    await p.advance(threshold-1);assert.equal(p.media.plays,1);
+    await p.advance(3);const retry=p.calls.at(-1);
+    assert.equal(p.media.plays,2);assert.equal(retry.type,'MEDIA_RETRY');
+    assert.equal(retry.paused,false);assert.equal(retry.ended,false);assert.equal(retry.errorCode,null);
+    assert.equal(retry.visibility,visibility);assert.equal(retry.thresholdSeconds,threshold);assert.equal(retry.stalledSeconds,threshold+2);
+    assert.ok(retry.message.includes(String(threshold+2)));
+    await p.advance(threshold+3);assert.equal(p.reloads,1);
+    assert.equal(p.calls.at(-1).stalledSeconds,threshold+3);
+  });
+}
+test('missed pause event and a paused media replacement do not cause playback or reload',async t=>{
+  const p=simulatePlayer(t);p.media.pause();await p.advance(61);
+  assert.equal(p.calls.at(-1).mediaState,'paused');assert.equal(p.media.plays,1);
+  const next=p.replace();await p.advance(61);assert.equal(next.plays,0);assert.equal(p.reloads,0);
+  next.paused=false;await p.advance(61);assert.equal(p.calls.at(-1).mediaState,'playing');assert.equal(next.plays,0);
+});
+test('a replacement receives its own metadata timeout even after a long session',async t=>{
+  const p=simulatePlayer(t);const next=p.replace();next.readyState=0;
+  await p.advance(47);assert.equal(next.plays,1);assert.equal(p.reloads,0);
+  next.readyState=4;next.currentTime=13;await p.advance(2);
+  assert.equal(p.calls.at(-1).mediaTime,13);assert.equal(p.calls.at(-1).mediaState,'playing');
+});
+test('waiting, paused and playing are distinct and natural end is handled once',async t=>{
+  const p=simulatePlayer(t),v=p.media;v.readyState=2;v.dispatchEvent(new Event('waiting'));
+  assert.equal(p.calls.at(-1).mediaState,'buffering');assert.equal(p.calls.at(-1).readyState,2);
+  v.pause();v.dispatchEvent(new Event('pause'));await p.advance(61);
+  assert.equal(p.calls.at(-1).mediaState,'paused');
+  v.readyState=4;v.paused=false;v.dispatchEvent(new Event('playing'));
+  assert.equal(p.calls.at(-1).mediaState,'playing');
+  v.currentTime=150;v.ended=true;v.paused=true;
+  v.dispatchEvent(new Event('pause'));v.dispatchEvent(new Event('ended'));await p.advance(61);
+  assert.equal(p.calls.at(-1).mediaState,'ended');assert.equal(p.calls.at(-1).ended,true);
+  assert.equal(p.calls.filter(m=>m.type==='MEDIA_ENDED').length,1);assert.equal(p.reloads,0);
+});
+test('media error diagnostics keep the original code across a frame reload',t=>{
+  const p=simulatePlayer(t);
+  p.media.error={code:3};p.media.dispatchEvent(new Event('error'));
+  const m=p.calls.at(-1);assert.equal(m.type,'MEDIA_RETRY');assert.equal(m.mediaState,'error');
+  assert.equal(m.errorCode,3);assert.equal(m.ended,false);assert.equal(m.lastEvent,'error');assert.equal(m.mediaTime,12);
+});
+
+test('the queue can detect a missed pause before the first media timer on wake',t=>{
+  const p=simulatePlayer(t),controller=globalThis.__kyQueueController;
+  assert.equal(controller.syncPaused(),false);
+  p.media.pause();
+  assert.equal(controller.syncPaused(),true);
+  assert.equal(p.calls.at(-1).mediaState,'paused');assert.equal(p.calls.at(-1).mediaTime,12);
+  assert.equal(p.media.plays,1);assert.equal(p.reloads,0);
+  p.media.ended=true;assert.equal(controller.syncPaused(),false);
 });

@@ -7,7 +7,7 @@
 // @author       ak47k98
 // @homepageURL  https://github.com/ak47k98/kyungnam-eclass-study-queue
 // @supportURL   https://github.com/ak47k98/kyungnam-eclass-study-queue/issues
-// @version      0.4.10
+// @version      0.4.16
 // @description  仅播放未完成视频；当前/全局课程切换；界面支持中文/English/한국어；异常时尽量保存并继续，倍速不保证缩短平台认可时长。
 // @description:zh-CN 管理庆南大学 e-Class 未完成视频，按顺序自动播放，翻译课程和小节标题并核对学习进度。
 // @description:en Queue and automatically play unfinished Kyungnam University e-Class videos, translate course and lesson titles, and review progress.
@@ -123,7 +123,24 @@ function readLmsPage() {
     // This message remains in the DOM even when a playable video is shown.
     // Only a visible restriction cover can block playback.
     const blockedReason = visible(cover) && text(cover).includes('학습 기간이 아닙니다.') ? '平台提示不在学习期间，无法播放此课时。' : null;
-    return {kind: 'player', courseKey, blockedReason};
+    // The frame can still be blank during initialization. Compare only
+    // concrete same-origin lesson and unit numbers, never retain a frame URL.
+    const lessons=new Set(),units=new Set();
+    const identify=raw=>{
+      if(!raw)return;
+      let url;
+      try{url=new URL(raw,location.origin);}catch{return;}
+      if(url.origin!==location.origin||!/^\/ilos\/cls\/st\/online\/online_(?:learning|view_check)\.acl$/.test(url.pathname))return;
+      for(const [name,value] of url.searchParams){
+        if(!/^\d+$/.test(value))continue;
+        if(name.toLowerCase()==='lecture_weeks')lessons.add(value);
+        if(name.toLowerCase()==='link_seq')units.add(value);
+      }
+    };
+    identify(document.querySelector('iframe#accessone_iframe')?.getAttribute?.('src'));
+    try{identify(document.querySelector('#contentViewer')?.contentWindow?.location?.href);}catch{}
+    return {kind:'player',courseKey,blockedReason,lessonId:[...lessons][0],unitId:[...units][0],
+      identityConflict:lessons.size>1||units.size>1};
   }
   if (location.pathname.endsWith('/activity_form.acl') && new URL(location.href).searchParams.get('m') === 'lecture_weeks') {
     const seconds = str => { const p = str.match(/\d+(?::\d+){1,2}/)?.[0].split(':').map(Number); return p ? p.reduce((s,n)=>s*60+n,0) : null; };
@@ -231,52 +248,116 @@ function installPlaybackController(config) {
   let timer,video,stopped=false,lastTime=-1,lastMove=Date.now(),lastSentAt=0,rateWrites=0,ready=false,busy=false,loadRetries=0,stallNudges=0,stallRetries=0,loadStarted=config.startedAt,reloadingDocument=null;
   const idleLimit=()=>(typeof document!=='undefined'&&document.visibilityState==='hidden')?90000:45000;
   const send=(type,extra={})=>kyMedia({type,token:config.token,unitId:config.unitId,...extra});
-  const onProgress=()=>{
-    if(stopped||!video)return;
-    const now=Date.now(),t=video.currentTime;
-    if(Number.isFinite(t)&&t>lastTime+.05){lastTime=t;lastMove=now;}
-    if(now-lastSentAt>5000){lastSentAt=now;send('MEDIA_TICK',{actualRate:video.playbackRate,mediaTime:video.currentTime,duration:video.duration,paused:video.paused});}
+  let paused=!!config.paused,buffering=false,lastEvent='init';
+  const secondsSince=at=>Math.max(0,Math.floor((Date.now()-at)/1000));
+  const position=()=>Number.isFinite(video?.currentTime)?video.currentTime:null;
+  const diagnostics=()=>{
+    const isEnded=!!video?.ended,isPaused=!!video?.paused||paused;
+    return {
+      paused:isPaused,ended:isEnded,readyState:video?.readyState??null,errorCode:video?.error?.code??null,
+      lastEvent,visibility:document.visibilityState||'visible',
+      stalledSeconds:isPaused?0:secondsSince(video?lastMove:loadStarted),thresholdSeconds:idleLimit()/1000,
+      mediaTime:position(),duration:Number.isFinite(video?.duration)?video.duration:null,
+      actualRate:video?.playbackRate??null,
+      mediaState:isEnded?'ended':video?.error?'error':isPaused?'paused':buffering||!video||video.readyState<3?'buffering':'playing'
+    };
   };
-  const unhook=target=>{if(target){target.removeEventListener('ended',ended);target.removeEventListener('error',mediaError);target.removeEventListener('timeupdate',onProgress);target.removeEventListener('loadedmetadata',resetPosition);target.pause();}};
-  const cleanup=()=>{stopped=true;clearInterval(timer);unhook(video);};
-  const resetPosition=()=>{if(!stopped&&Number.isFinite(video.duration)&&(config.replay||video.ended||video.currentTime>=video.duration-.25))video.currentTime=0;};
-  const recover=(kind='load')=>{
+  const report=(type,extra={})=>{
+    if(stopped)return;
+    lastSentAt=Date.now();
+    send(type,{...diagnostics(),...extra});
+  };
+  const resetClock=()=>{
+    lastTime=position()??-1;
+    lastMove=Date.now();
+    if(video?.readyState<1)loadStarted=lastMove;
+  };
+  const syncPause=()=>{
+    const changed=paused!==video.paused;
+    paused=video.paused;
+    if(changed||paused){buffering=false;resetClock();}
+    return changed;
+  };
+  const onMediaState=event=>{
+    if(stopped||event.target!==video||video.error)return;
+    if(video.ended){ended();return;}
+    lastEvent=event.type;
+    syncPause();
+    if(event.type==='playing'){buffering=false;resetClock();}
+    if(!paused&&['waiting','stalled'].includes(event.type))buffering=true;
+    report('MEDIA_TICK');
+  };
+  const onProgress=()=>{
+    if(stopped||!video||video.error)return;
+    if(video.ended){ended();return;}
+    const changed=syncPause();
+    if(!paused&&position()!==null&&video.currentTime>lastTime+.05){
+      lastEvent='timeupdate';buffering=false;resetClock();
+    }
+    if(changed||Date.now()-lastSentAt>5000)report('MEDIA_TICK');
+  };
+  const stateEvents=['pause','playing','waiting','stalled'];
+  const unhook=target=>{
+    if(!target)return;
+    for(const event of stateEvents)target.removeEventListener(event,onMediaState);
+    target.removeEventListener('ended',ended);target.removeEventListener('error',mediaError);
+    target.removeEventListener('timeupdate',onProgress);target.removeEventListener('loadedmetadata',resetPosition);
+    target.pause();
+  };
+  const cleanup=()=>{if(stopped)return;stopped=true;clearInterval(timer);unhook(video);};
+  const resetPosition=()=>{if(!stopped&&!paused&&Number.isFinite(video.duration)&&(config.replay||video.ended||video.currentTime>=video.duration-.25))video.currentTime=0;};
+  const recover=(kind,details)=>{
     const frame=document.querySelector('#contentViewer');
     if(kind==='stall'?stallRetries>=1:loadRetries>=2)return false;
     if(!frame?.contentWindow)return false;
     if(kind==='stall')stallRetries++;else loadRetries++;
     unhook(video);video=null;ready=false;rateWrites=0;lastTime=-1;lastSentAt=0;loadStarted=lastMove=Date.now();
-    // Reload only the same platform-owned media iframe. Load failures get a
-    // second chance before the queue gives up; failed loads never count as ended.
+    // Keep the failed element's diagnostics, including its clock and error code.
     try{reloadingDocument=frame.contentDocument;frame.contentWindow.location.reload();}catch{return false;}
-    send('MEDIA_RETRY',{message:kind==='stall'?'媒体停滞，正在重新加载原播放器一次。':'媒体加载失败，正在重新加载原播放器重试。'});
+    report('MEDIA_RETRY',{...details,message:kind==='stall'?'媒体停滞，正在重新加载原播放器一次。':'媒体加载失败，正在重新加载原播放器重试。'});
     return true;
   };
-  const nudge=(interrupted=false)=>{
-    if(!video||stopped||stallNudges>=1)return false;
-    stallNudges++;lastMove=Date.now();lastTime=video.currentTime;lastSentAt=0;
-    send('MEDIA_RETRY',{message:interrupted?'播放中断，正在重试。':'媒体 45 秒没有推进，正在先重试播放。'});
-    try{
-      const playing=video;
-      Promise.resolve(playing.play()).catch(error=>failed(error,playing));
-      if(playing.paused){const button=playing.ownerDocument?.querySelector('#test_player .vjs-play-control');if(button)button.click();}
-    }catch(error){failed(error,video);}
+  const requestPlay=source=>{
+    try{Promise.resolve(source.play()).catch(error=>failed(error,source));}
+    catch(error){failed(error,source);}
+  };
+  const nudge=(details,interrupted=false)=>{
+    if(!video||video.paused||stopped||stallNudges>=1)return false;
+    stallNudges++;
+    report('MEDIA_RETRY',{...details,message:interrupted?'播放中断，正在重试。':'媒体 '+details.stalledSeconds+' 秒没有推进，正在先重试播放。'});
+    resetClock();
+    requestPlay(video);
     return true;
   };
   const failed=(error,source)=>{
     if(stopped||(source&&source!==video))return;
-    if(error.name==='NotAllowedError'){send('MEDIA_ERROR',{message:'浏览器阻止自动播放，请手动开始后重新运行。',fatal:true});cleanup();return;}
-    // A background interruption can reject play() even when the stream is healthy.
-    if(error.name==='AbortError'&&source){
-      if(nudge(true))return;
-      if(recover('stall'))return;
+    // A pause can reject an outstanding play() promise before the pause event.
+    if(source&&error.name==='AbortError'&&source.paused&&!source.error){
+      if(source.ended){ended();return;}
+      lastEvent='AbortError';syncPause();report('MEDIA_TICK');return;
     }
-    if(error.mediaStall&&nudge())return;
-    if(error.name==='NotSupportedError'||error.mediaLoad||error.mediaStall){if(recover(error.mediaStall?'stall':'load'))return;}
-    send('MEDIA_ERROR',{message:error.message});cleanup();
+    const details=diagnostics();
+    if(error.mediaStall)details.mediaState='buffering';
+    if(error.name==='NotAllowedError'){
+      report('MEDIA_ERROR',{mediaState:'error',message:'浏览器阻止自动播放，请手动开始后重新运行。',fatal:true});cleanup();return;
+    }
+    if(error.name==='AbortError'&&source){
+      if(nudge(details,true)||recover('stall',details))return;
+    }
+    if(error.mediaStall&&nudge(details))return;
+    if(error.name==='NotSupportedError'||error.mediaLoad||error.mediaStall){
+      if(recover(error.mediaStall?'stall':'load',details))return;
+    }
+    report('MEDIA_ERROR',{...details,mediaState:'error',message:error.message});cleanup();
   };
-  const ended=()=>{if(stopped)return;send('MEDIA_ENDED',{actualRate:video.playbackRate,mediaTime:video.currentTime,duration:video.duration});cleanup();};
-  const mediaError=event=>{failed(Object.assign(new Error('播放器报告媒体错误；重试后仍无法加载。'),{mediaLoad:true}),event?.target);};
+  const ended=()=>{
+    if(stopped)return;
+    lastEvent='ended';report('MEDIA_ENDED',{ended:true,mediaState:'ended'});cleanup();
+  };
+  const mediaError=event=>{
+    lastEvent='error';
+    failed(Object.assign(new Error('播放器报告媒体错误；重试后仍无法加载。'),{mediaLoad:true}),event?.target);
+  };
   const locate=doc=>{
     // Navigation is asynchronous: the failed old document can remain attached
     // for several ticks. Wait for its replacement before judging the retry.
@@ -297,21 +378,38 @@ function installPlaybackController(config) {
   const tick=async()=>{
     if(stopped||busy)return;busy=true;
     try{
-      if(video&&!video.isConnected){unhook(video);video=null;ready=false;rateWrites=0;lastTime=-1;lastSentAt=0;lastMove=Date.now();}
-      if(!video){video=locate(document);if(!video){if(Date.now()-loadStarted>idleLimit())throw Object.assign(new Error('45 秒内未加载媒体。'),{mediaLoad:true});return;}video.addEventListener('ended',ended);video.addEventListener('error',mediaError);video.addEventListener('timeupdate',onProgress);}
-      if(video.error)throw Object.assign(new Error('视频源加载失败；重试后仍无法加载。'),{mediaLoad:true});
+      if(video&&!video.isConnected){
+        unhook(video);video=null;ready=false;rateWrites=0;lastTime=-1;lastSentAt=0;loadStarted=lastMove=Date.now();
+      }
+      if(!video){
+        video=locate(document);
+        if(!video){
+          if(paused){report('MEDIA_TICK');return;}
+          if(Date.now()-loadStarted>idleLimit())throw Object.assign(new Error(secondsSince(loadStarted)+' 秒内未加载媒体。'),{mediaLoad:true});
+          return;
+        }
+        lastEvent='attached';buffering=false;
+        for(const event of stateEvents)video.addEventListener(event,onMediaState);
+        video.addEventListener('ended',ended);video.addEventListener('error',mediaError);video.addEventListener('timeupdate',onProgress);
+      }
+      if(video.error){lastEvent='error';throw Object.assign(new Error('视频源加载失败；重试后仍无法加载。'),{mediaLoad:true});}
       if(!ready){
         video.muted=true;video.defaultPlaybackRate=config.rate;video.playbackRate=config.rate;rateWrites++;
         if(video.readyState>=1)resetPosition();else video.addEventListener('loadedmetadata',resetPosition,{once:true});
         ready=true;lastMove=Date.now();
-        // preload is only a browser hint. Even preload=auto can remain at
-        // HAVE_NOTHING until play(); Video.js initialization is checked above.
-        // Do not await a stuck promise: later ticks still enforce the timeout.
-        const playing=video;Promise.resolve(playing.play()).catch(error=>failed(error,playing));
+        // A replaced player inherits a paused session until playback resumes.
+        if(!paused)requestPlay(video);
       }
       if(!video||stopped)return;
-      if(video.readyState<1){if(Date.now()-loadStarted>idleLimit())throw Object.assign(new Error('视频元数据加载超时。'),{mediaLoad:true});return;}
-      if(stopped)return;
+      if(video.ended){ended();return;}
+      // Poll too: a suspended tab may miss the event. Pauses never consume the stall budget.
+      const changed=syncPause();
+      if(paused){report('MEDIA_TICK');return;}
+      if(video.readyState<1){
+        if(Date.now()-loadStarted>idleLimit())throw Object.assign(new Error('视频元数据加载超时。'),{mediaLoad:true});
+        if(changed)report('MEDIA_TICK');
+        return;
+      }
       if(video.playbackRate!==config.rate){
         if(rateWrites>=2){
           // 平台拒绝期望倍速时不再把整个队列停掉：采纳平台速度继续播放，
@@ -319,25 +417,31 @@ function installPlaybackController(config) {
           const platformRate=video.playbackRate;
           config.rate=Number.isFinite(platformRate)&&platformRate>0?platformRate:config.rate;
           rateWrites=0;
-          send('MEDIA_RETRY',{message:'平台重置了播放速度，已按实际速度 '+config.rate+'× 继续，优先完成课程。'});
+          report('MEDIA_RETRY',{message:'平台重置了播放速度，已按实际速度 '+config.rate+'× 继续，优先完成课程。'});
         }else{video.playbackRate=config.rate;rateWrites++;}
       }
-      if(video.currentTime>lastTime+.05){lastTime=video.currentTime;lastMove=Date.now();}
-      if(video.ended){ended();return;}
-      if(Date.now()-lastMove>idleLimit())throw Object.assign(new Error('媒体 45 秒没有推进。'),{mediaStall:true});
-      lastSentAt=Date.now();send('MEDIA_TICK',{actualRate:video.playbackRate,mediaTime:video.currentTime,duration:video.duration,paused:video.paused});
+      if(video.currentTime>lastTime+.05){lastTime=video.currentTime;lastMove=Date.now();buffering=false;}
+      if(Date.now()-lastMove>idleLimit())throw Object.assign(new Error('媒体 '+secondsSince(lastMove)+' 秒没有推进。'),{mediaStall:true});
+      report('MEDIA_TICK');
     }catch(error){failed(error);}
     finally{busy=false;}
   };
-  globalThis.__kyQueueController={token:config.token,stop:cleanup};timer=setInterval(tick,2000);tick();return {installed:true};
+  // After a suspended tab wakes, the queue timer can precede both the pause
+  // event and this controller's next tick. Check the element before acting.
+  const syncPaused=()=>{
+    if(stopped||!video?.isConnected||video.error||video.ended||!video.paused)return false;
+    syncPause();report('MEDIA_TICK');return true;
+  };
+  globalThis.__kyQueueController={token:config.token,stop:cleanup,syncPaused};
+  timer=setInterval(tick,2000);tick();return {installed:true};
 }
 
 
-const KY_VERSION="0.4.10";
+const KY_VERSION="0.4.16";
 
 const KY_HTML="\n  <aside class=\"sidebar\"><a class=\"brand\" href=\"dashboard.html\"><span class=\"brand-icon\">e</span><span data-ky=\"brand\">学习队列</span></a><span class=\"university\">KYUNGNAM UNIVERSITY</span><nav><button type=\"button\" class=\"nav-active\" id=\"nav-queue\" aria-pressed=\"true\"><span class=\"nav-icon\">▤</span><span data-ky=\"nav\">课程与队列</span></button><button type=\"button\" id=\"nav-help\" aria-pressed=\"false\"><span class=\"nav-icon\">?</span><span data-ky=\"nav.help\">使用说明</span></button></nav><div class=\"sidebar-footer\"><span class=\"dot\"></span><span id=\"sidebar-footer-text\" data-ky=\"sidebar.normal\">正式模式 · 按所选范围运行</span></div></aside>\n  <main>\n    <div id=\"view-queue\">\n    <header><div><p class=\"eyebrow\">E-CLASS / LEARNING QUEUE</p><h1 data-ky=\"hero.title\">把未完成的课时，排清楚。</h1><p class=\"subtitle\" data-ky=\"hero.subtitle\">依据平台的视频完成勾筛选，已完成的课时自动跳过。</p></div><span class=\"chip\" id=\"source\">待连接</span></header>\n    <div class=\"notice\" role=\"status\" id=\"message\">自动跳过过期课时，默认静音连续播放其余未完成视频。完整播放与保存仍待核实，倍速不能保证缩短平台认可时间。</div>\n    <section class=\"connection\"><span data-ky=\"connection.note\">在原课程页面读取；运行时新建一个油猴工作窗口。</span><div class=\"lang-switch\" role=\"group\" aria-label=\"语言\"><button type=\"button\" id=\"lang-zh\">中文</button><button type=\"button\" id=\"lang-en\">English</button><button type=\"button\" id=\"lang-ko\">한국어</button></div><label class=\"theme-picker\"><span data-ky=\"theme.label\">外观</span><select id=\"ky-theme\"><option value=\"system\" data-ky=\"theme.system\">跟随系统</option><option value=\"light\" data-ky=\"theme.light\">浅色</option><option value=\"dark\" data-ky=\"theme.dark\">深色</option></select></label></section>\n    <section class=\"controls\" aria-label=\"运行设置\">\n      <div><span class=\"label\" data-ky=\"scope.label\">运行范围</span><div class=\"segments\" role=\"group\" aria-label=\"运行范围\"><button class=\"selected\" id=\"current\" aria-pressed=\"true\" data-ky=\"scope.current\">仅当前课程</button><button id=\"global\" aria-pressed=\"false\" data-ky=\"scope.global\">全局课程</button></div><p id=\"scope-note\">正式范围：当前课程。</p></div>\n      <div class=\"rate\"><div class=\"label\"><label for=\"rate\" data-ky=\"rate.label\">期望播放速度</label><output id=\"rate-label\" for=\"rate\" aria-label=\"已选择的期望倍速\">1×</output></div><input type=\"range\" id=\"rate\" min=\"1\" max=\"16\" step=\"1\" value=\"1\"><span class=\"rate-ticks\"><span>1×</span><span>8×</span><span>16×</span></span></div>\n      <div class=\"actions\"><button id=\"scan\" class=\"secondary\" data-ky=\"action.scan\">读取所选范围</button><button id=\"start\" disabled class=\"primary\" data-ky=\"action.start\">开始队列</button><button id=\"stop\" disabled class=\"secondary\" data-ky=\"action.stop\">停止并保存</button><button id=\"reset\" disabled class=\"secondary\" data-ky=\"action.reset\">强制重置</button></div>\n    </section>\n    <section class=\"stats\" aria-label=\"课程概况\"><div><span data-ky=\"stats.total\">视频课时</span><strong id=\"total\">—</strong></div><div><span data-ky=\"stats.completed\">已完成</span><strong id=\"completed\">—</strong></div><div><span data-ky=\"stats.pending\">待完成</span><strong id=\"pending\">—</strong></div><div><span data-ky=\"stats.actual\">实际播放速度</span><strong id=\"actual-rate\" class=\"unverified\">尚未播放</strong></div></section>\n    <section id=\"catalog\" class=\"catalog\" aria-label=\"课程完成概况\"></section>\n    <section class=\"course-panel\"><div class=\"course-heading\"><div><span id=\"course-badge\" class=\"chip subtle\">—</span><h2 id=\"course-title\">等待读取课程</h2><p data-ky=\"course.standard\">完成标准：视频列表的完成勾</p></div><span id=\"queue-count\" class=\"queue-count\"></span></div><div id=\"lessons\" aria-live=\"polite\"></div><div id=\"empty\" hidden data-ky=\"course.empty\">该课程没有可播放的未完成课时。请核对未开放或未知状态。</div></section>\n    <section class=\"run-panel\"><h2 data-ky=\"run.title\">运行记录</h2><p id=\"run-status\">未运行</p><ol id=\"run-log\"></ol></section>\n    <footer data-ky=\"footer\">1–16× 为期望媒体速度，尚未实测高倍速。平台要求足额学习时长，必要时会真实重复播放；每次保存后核对平台进度。媒体未加载、登录验证或保存异常时停止。请勿在队列运行期间切换其他 LMS 课程。</footer>\n    </div>\n    <div id=\"view-help\" hidden>\n      <header><div><p data-ky=\"help.eyebrow\" class=\"eyebrow\">E-CLASS / 学习队列</p><h1 data-ky=\"help.title\">使用说明</h1><p data-ky=\"help.subtitle\" class=\"subtitle\">先选一门课或全部正规课程，再读取课时并开始播放。</p></div><button data-ky=\"help.back\" type=\"button\" id=\"help-back\" class=\"secondary\">返回课程与队列</button></header>\n      <article class=\"help\">\n        <section><h2 data-ky=\"help.quick\">从哪里开始？</h2><dl class=\"help-faq\">\n          <dt data-ky=\"help.one\">只学一门课</dt><dd data-ky=\"help.choose\">在 e-Class 首页点击想学习的课程。看到这门课的课时列表后，打开学习队列，选择“仅当前课程”。</dd>\n          <dt data-ky=\"help.all\">学习全部正规课程</dt><dd data-ky=\"help.portal\">从 e-Class 门户首页打开学习队列，选择“全局课程”。队列会按顺序处理门户上的正规课程。</dd>\n        </dl></section>\n        <section><h2 data-ky=\"help.launch\">选好范围后</h2><ol><li data-ky=\"help.return\">点“返回课程与队列”，确认上方的运行范围。</li><li data-ky=\"help.scan\">点“读取所选范围”，核对课程名和可加入队列的节数。读取只列出课时，不会开始播放。</li><li data-ky=\"help.start\">点“开始队列”。新标签页负责播放，原标签页显示进度和运行记录。</li></ol></section>\n        <section><h2 data-ky=\"help.list\">看懂课时列表</h2><dl class=\"help-faq\">\n          <dt data-ky=\"help.counts\">为什么有 6 节未完成，却只排了 5 节？</dt><dd data-ky=\"help.countsBody\">“未完成”包括已过期和暂未开放的课时。比如有 1 节过期，剩下 5 节都已开放，队列就只播放这 5 节。点课程卡片只会切换查看的列表，运行范围仍由上方选项决定。</dd>\n          <dt data-ky=\"help.translate\">怎样看懂韩文课名和截止时间？</dt><dd data-ky=\"help.translateBody\">选择中文或 English，再点“翻译课程与小节”。译名旁保留韩文原名，周次、节次和截止时间也会换成所选语言，时区不变。未识别的标题会保留原文。</dd>\n        </dl></section>\n        <section><h2 data-ky=\"help.play\">播放与弹窗</h2><dl class=\"help-faq\">\n          <dt data-ky=\"help.rate\">倍速会缩短出勤要求吗？</dt><dd data-ky=\"help.rateBody\">1–16× 是期望播放速度。请看面板的实际倍速和平台记录的学习时长。视频播完后，如果平台记录还没达到要求，队列可能继续等待。</dd>\n          <dt data-ky=\"help.dialogs\">要打开“自动确认工作页弹窗”吗？</dt><dd data-ky=\"help.dialogsBody\">可以保持关闭。开启后仅本轮工作页会自动确认可识别的普通课程提示。遇到登录、身份验证或其他设备提示，请切回播放页亲自处理。确认弹窗不代表保存成功。</dd>\n        </dl></section>\n        <section><h2 data-ky=\"help.during\">运行期间注意事项</h2><div data-ky=\"help.tip\" class=\"help-tip\">运行时请保留两个标签页，不要在其他标签页切换 e-Class 课程。想提前结束，请在原面板点“停止并保存”。</div></section>\n        <section><h2 data-ky=\"help.results\">停止与核验</h2><dl class=\"help-faq\">\n          <dt data-ky=\"help.stop\">怎样提前结束？</dt><dd data-ky=\"help.stopBody\">点一次“停止并保存”，等“运行记录”显示结果再关页。如果显示“保存未确认”或“记录未增加”，请回到平台刷新原课时，核对累计时长。</dd>\n          <dt data-ky=\"help.pending\">为什么已播放下一节，上一节还在“待核验”？</dt><dd data-ky=\"help.pendingBody\">平台更新进度需要时间。上一视频通常在下一视频结束后复查，剩余项目在切课前或队列结束时复查。展开“运行记录”下方的结果可看单元明细。整节课是否完成，以平台列表的完成勾为准。</dd>\n          <dt data-ky=\"help.partial\">“部分未完成”该怎么处理？</dt><dd data-ky=\"help.partialBody\">查看运行记录中跳过的原因。过期课时会跳过，未开放的等开放后再读。对仍未完成或读不到的项目，先刷新平台核对，再重新读取所选范围。</dd>\n        </dl></section>\n        <section><h2 data-ky=\"help.trouble\">遇到问题</h2><dl class=\"help-faq\">\n          <dt data-ky=\"help.empty\">没有读到课时</dt><dd data-ky=\"help.emptyBody\">确认当前打开的是课程首页，等课时列表加载完整，再点“读取所选范围”。如果还在视频播放页，请先用平台的结束按钮退出。</dd>\n          <dt data-ky=\"help.stuck\">播放卡住或视频没加载</dt><dd data-ky=\"help.stuckBody\">切回播放页，查看是否有弹窗、自动播放限制或后台节电暂停。保持播放页在前台，检查网络和实际播放状态。页面开着不保证平台会计时。</dd>\n          <dt data-ky=\"help.reset\">停止后一直没有响应</dt><dd data-ky=\"help.resetBody\">先等约 1 分钟。仍无响应时，再用“强制重置”放弃本轮。它不会再次尝试保存。关闭残留的工作页，核对平台记录后再启动。</dd>\n        </dl></section>\n      </article>\n    </div>\n  </main>";
 
-const KY_CSS=":host{color-scheme:light;font-family:Inter,\"Noto Sans CJK SC\",\"Microsoft YaHei\",system-ui,sans-serif;color:#172e2b;background:#f4f6f4;font-synthesis:none}*{box-sizing:border-box}body{margin:0;display:flex;min-height:100vh}button,input{font:inherit}button{cursor:pointer;border:0;border-radius:8px;font-size:13px}button:focus-visible,a:focus-visible,input:focus-visible{outline:3px solid #d8a648;outline-offset:3px}button:disabled{cursor:not-allowed;opacity:.48}.sidebar{position:fixed;width:212px;inset:0 auto 0 0;background:#123b34;color:#edf4ef;padding:36px 24px;display:flex;flex-direction:column}.brand{display:flex;align-items:center;gap:12px;color:inherit;text-decoration:none;font-size:20px;font-weight:700}.brand-icon{background:#d4e6ba;color:#173e32;border-radius:10px;width:35px;height:35px;display:grid;place-items:center;font:italic 700 28px Georgia}.university{font-size:9px;letter-spacing:1.8px;margin-top:20px;color:#9eb9ae}.sidebar nav{margin-top:55px}.nav-active{display:block;background:#254c43;border-radius:8px;padding:14px;font-size:13px}.sidebar-footer{margin-top:auto;font-size:11px;color:#b6cabf;white-space:nowrap}.dot{display:inline-block;background:#c9dda9;width:6px;height:6px;border-radius:50%;margin-right:5px}main{margin-left:212px;padding:44px 42px;width:calc(100% - 212px);max-width:1510px}header{display:flex;justify-content:space-between;align-items:flex-start;margin-bottom:26px}.eyebrow{font-size:10px;letter-spacing:2.2px;font-weight:700;color:#698178;margin:0 0 12px}h1{font-size:29px;line-height:1.4;margin:0;font-weight:650;letter-spacing:-.7px}.subtitle{font-size:13px;color:#71817a;margin:12px 0 0}.chip{font-size:11px;border:1px solid #cedbd1;border-radius:20px;padding:7px 12px;display:inline-block;white-space:nowrap;color:#446958}.notice{padding:13px 17px;border:1px solid #e3d7b4;background:#fbf6e8;color:#76613b;border-radius:9px;font-size:12px;line-height:1.65;margin-bottom:22px}.controls{display:grid;grid-template-columns:1.2fr 1fr auto;align-items:center;gap:30px;background:white;padding:23px;border:1px solid #e0e6df;border-radius:12px}.label{display:block;font-size:12px;font-weight:600;margin-bottom:11px}.segments{display:flex;border-radius:8px;padding:3px;background:#eef2ed;max-width:235px}.segments button{padding:10px 16px;flex:1;white-space:nowrap;background:transparent;color:#6b7d73}.segments button.selected{background:white;color:#173f32;box-shadow:0 1px 4px #183d3212;font-weight:650}.controls p{margin:9px 0 0;font-size:10px;color:#7b897e}.rate{display:block}.rate .label{display:flex;justify-content:space-between}.rate output{font-size:18px;color:#2a6049}.rate input{width:100%;accent-color:#35694e}.rate-ticks{display:flex;justify-content:space-between;font-size:10px;color:#87948b}.actions{display:flex;flex-direction:column;gap:9px;min-width:150px}.primary{padding:12px 20px;background:#1f5640;color:white}.secondary{padding:11px 20px;border:1px solid #d5dfd3;background:white;color:#335b44}.stats{display:grid;grid-template-columns:repeat(4,1fr);gap:17px;margin:22px 0}.stats>div{padding:20px 24px;background:#fff;border-radius:10px;border:1px solid #e1e7df}.stats span{display:block;color:#7c8b80;font-size:11px}.stats strong{display:block;font-size:31px;font-weight:550;margin-top:10px;font-variant-numeric:tabular-nums}.stats .unverified{font-size:17px;color:#98753c;margin-top:20px}.course-panel{border-radius:12px;border:1px solid #e0e6df;background:#fff;overflow:hidden}.course-heading{padding:23px;display:flex;align-items:center;justify-content:space-between;border-bottom:1px solid #e8ece6;gap:20px}.subtle{border:0;background:#f0f4ed;font-size:10px;padding:5px 9px}.course-heading h2{font-size:15px;line-height:1.7;margin:10px 0 5px;font-weight:600;max-width:700px}.course-heading p{font-size:11px;color:#7a897e;margin:0}.queue-count{white-space:nowrap;font-size:12px;color:#467053}.lesson{display:grid;grid-template-columns:40px minmax(200px,1fr) 110px 155px;gap:16px;align-items:center;padding:17px 24px;border-bottom:1px solid #eef1eb}.lesson:last-child{border:0}.ordinal{font-size:12px;color:#92a08e;font-variant-numeric:tabular-nums}.lesson h3{margin:0 0 6px;font-size:13px;font-weight:500;overflow-wrap:anywhere}.lesson small{font-size:10px;color:#829080}.duration{font-size:12px;color:#5f7564;font-variant-numeric:tabular-nums}.deadline{font-size:11px;color:#71816f}.expired{color:#a87644}.badge{font-size:9px;border-radius:4px;background:#f5eee0;color:#8d6938;padding:3px 6px;margin-left:8px;white-space:nowrap}footer{font-size:10px;color:#8a978b;padding:20px 0;line-height:1.8}#empty{padding:30px;color:#5c7764;font-size:14px}@media(max-width:1100px){.sidebar{width:170px;padding:30px 18px}main{margin-left:170px;width:calc(100% - 170px);padding:30px 25px}.controls{grid-template-columns:1fr 1fr;gap:20px}.actions{grid-column:1/-1;flex-direction:row;justify-content:flex-end}.lesson{grid-template-columns:24px minmax(180px,1fr) 80px 130px;gap:10px}.stats>div{padding:16px}.sidebar-footer{font-size:9px}}@media(max-width:720px){.sidebar{display:none}main{margin:0;width:100%;padding:24px 16px}h1{font-size:23px}header{gap:15px}.controls{grid-template-columns:1fr}.actions{grid-column:auto;justify-content:stretch}.actions button{flex:1}.stats{grid-template-columns:1fr 1fr;gap:10px}.lesson{grid-template-columns:22px 1fr 68px}.deadline{grid-column:2/-1}.course-heading{padding:18px}.course-heading h2{font-size:13px}.lesson{padding:15px 18px}}\n\n.connection {display:flex;align-items:center;gap:14px;margin:0 0 22px;font-size:12px;flex-wrap:wrap;color:#69806e}\n.connection select {border:1px solid #d7e1d5;border-radius:7px;padding:9px;max-width:440px;background:#fff;color:#335b44;font:inherit}\n.test-lock {display:flex;align-items:center;gap:7px;margin-left:auto;font-size:11px}\n.test-lock input {accent-color:#35694e}\n.catalog {display:flex;gap:12px;flex-wrap:wrap;margin-bottom:18px}\n.catalog-item {display:flex;flex-direction:column;align-items:flex-start;gap:8px;border:1px solid #dce5d7;background:white;padding:14px;max-width:360px;text-align:left;color:#355b41}\n.catalog-item small {color:#84917d;font-size:10px}\n.catalog-item:disabled {opacity:.7;cursor:default}\n.run-panel {border:1px solid #e0e6df;border-radius:10px;background:#fff;margin-top:22px;padding:20px 24px}\n.run-panel h2 {font-size:14px;margin:0 0 12px;font-weight:600}\n#run-status {font-size:12px;color:#56764e;line-height:1.8}\n#run-log {font-size:11px;color:#7e8f75;padding-left:20px;line-height:2}\n@media(max-width:720px){.connection select{width:100%;max-width:100%}.test-lock{margin-left:0}.actions{flex-wrap:wrap}}\n.sidebar nav button{display:flex;align-items:center;gap:9px;width:100%;background:transparent;color:inherit;padding:14px;border-radius:8px;font-size:13px;text-align:left;margin-bottom:6px}\n.sidebar nav button:hover{background:#1b463c}\n.sidebar nav button.nav-active{background:#254c43}\n.nav-icon{width:14px;color:#c9dda9}\n.help{display:grid;gap:14px;max-width:920px}\n.help section{background:#fff;border:1px solid #e0e6df;border-radius:12px;padding:22px 24px}\n.help h2{font-size:15px;margin:0 0 12px;font-weight:650}\n.help p,.help li,.help dd{font-size:13px;line-height:1.9;color:#4e6557}\n.help p{margin:0}\n.help ol,.help ul{margin:0;padding-left:22px}\n.help li{margin:5px 0}\n.help-tip{border-left:3px solid #d8a648;background:#fbf6e8;padding:12px 15px;border-radius:6px;font-size:12px;line-height:1.8;color:#76613b}\n.help-faq{display:grid;gap:12px;margin:0}\n.help-faq dt{font-size:13px;font-weight:650;color:#2d5943}\n.help-faq dd{margin:3px 0 0}\n\n.ky-panel[hidden]{display:none}.ky-panel{position:fixed;inset:0;z-index:2147483647;overflow:auto;background:#f4f6f4;color:#172e2b}.ky-layout{display:flex;min-height:100vh}.ky-close{position:fixed;right:18px;top:8px;z-index:2147483647;background:#1f5640;color:white;padding:7px 12px}.ky-float{position:fixed;right:22px;bottom:24px;z-index:2147483646;background:#1f5640;color:white;border:1px solid #82a27e;box-shadow:0 4px 18px #0002;padding:13px 19px;border-radius:24px;font-size:13px;cursor:pointer}.sidebar a{pointer-events:none}.lang-switch{display:flex;gap:6px;margin-left:8px}.lang-switch button{border:1px solid #d7e1d5;background:#fff;color:#335b44;border-radius:7px;padding:7px 10px;font:inherit;font-size:11px;cursor:pointer}.lang-switch button.selected{background:#1f5640;border-color:#1f5640;color:#fff}\n.theme-picker{display:inline-flex;align-items:center;gap:8px;margin-inline-start:auto;font-weight:600}\n.connection .theme-picker select{width:auto;padding:7px 10px;font-weight:500;cursor:pointer}\n.theme-picker select:focus-visible{outline:3px solid #d8a648;outline-offset:3px}\n@media(max-width:720px){.theme-picker,.lang-switch{margin-inline-start:0}}\n:host([data-theme=\"dark\"]){\n  color-scheme:dark;\n  --ky-base:#101917;--ky-surface:#192622;--ky-raised:#243630;\n  --ky-line:#354a42;--ky-text:#e9f2ed;--ky-muted:#b0c4bb;\n  --ky-mint:#9de3bb;--ky-gold:#f3ca89;\n  background:transparent;color:var(--ky-text)\n}\n:host([data-theme=\"dark\"]) .ky-panel{background:var(--ky-base);color:var(--ky-text);accent-color:var(--ky-mint)}\n:host([data-theme=\"dark\"]) .sidebar{background:#0b221e;border-right:1px solid var(--ky-line)}\n:host([data-theme=\"dark\"]) :is(.controls,.stats>div,.catalog-item,.course-panel,.run-panel,.help section){\n  background:var(--ky-surface);border-color:var(--ky-line);color:var(--ky-text)\n}\n:host([data-theme=\"dark\"]) :is(.lesson,.course-heading,.chip){border-color:var(--ky-line)}\n:host([data-theme=\"dark\"]) :is(.connection,.subtitle,.eyebrow,.controls p,.rate-ticks,.stats span,.catalog-item small,.course-heading p,.ordinal,.lesson small,.duration,.deadline:not(.expired),footer,#empty,#run-log,.help p,.help li,.help dd){color:var(--ky-muted)}\n:host([data-theme=\"dark\"]) :is(.queue-count,.chip,.rate output,#run-status,.help-faq dt){color:var(--ky-mint)}\n:host([data-theme=\"dark\"]) :is(.notice,.help-tip,.badge){background:#352c1e;color:var(--ky-gold);border-color:#765c34}\n:host([data-theme=\"dark\"]) :is(.deadline.expired,.stats .unverified){color:var(--ky-gold)}\n:host([data-theme=\"dark\"]) :is(.secondary,.lang-switch button,.connection select,.subtle){background:var(--ky-raised);border-color:#486156;color:var(--ky-text)}\n:host([data-theme=\"dark\"]) .segments{background:var(--ky-base)}\n:host([data-theme=\"dark\"]) .segments button{color:var(--ky-muted)}\n:host([data-theme=\"dark\"]) :is(.segments button.selected,.lang-switch button.selected,.primary,.ky-float){background:var(--ky-mint);color:#102e23;border-color:var(--ky-mint)}\n:host([data-theme=\"dark\"]) .ky-close{background:#305546;color:var(--ky-text)}\n:host([data-theme=\"dark\"]) .rate input{accent-color:var(--ky-mint)}\n:host([data-theme=\"dark\"]) button:disabled{opacity:.63}\n:host([data-theme=\"dark\"]) button:enabled:hover{filter:brightness(1.13)}\n\n/* Allow translated labels to wrap without pushing controls out of their cards. */\n.brand-icon{flex:none}\n.brand,.sidebar nav button,.sidebar-footer{overflow-wrap:anywhere;line-height:1.4}\n.sidebar-footer{white-space:normal}\n.controls>*,.course-heading>*,.lesson>*,.connection>*{min-width:0}\n.segments{width:fit-content;max-width:100%}\n.segments button{flex:1 1 auto;min-width:0;white-space:normal;overflow-wrap:anywhere;line-height:1.45}\n.rate input{display:block;margin:4px 0}\n.rate .label{align-items:center;gap:10px}\n.actions{flex-wrap:wrap}\n.catalog-item{max-width:min(100%,360px)}\n.catalog-item,.course-heading,.run-panel,.help,.connection,.lesson{overflow-wrap:anywhere}\n.queue-count,.course-heading .chip,.badge{white-space:normal}\n.queue-count{flex-shrink:0;max-width:42%;text-align:end;line-height:1.6}\n@media(max-width:1100px){\n  .segments button{padding-inline:10px}\n  .sidebar nav button{padding-inline:9px}\n}\n@media(max-width:720px){\n  main{padding-top:50px}\n  .course-heading,header{align-items:flex-start;flex-direction:column;gap:12px}\n  .queue-count{max-width:100%;text-align:start}\n  .actions button{flex:1 1 125px}\n}\n";
+const KY_CSS=":host{color-scheme:light;font-family:Inter,\"Noto Sans CJK SC\",\"Microsoft YaHei\",system-ui,sans-serif;color:#172e2b;background:#f4f6f4;font-synthesis:none}*{box-sizing:border-box}body{margin:0;display:flex;min-height:100vh}button,input{font:inherit}button{cursor:pointer;border:0;border-radius:8px;font-size:13px}button:focus-visible,a:focus-visible,input:focus-visible{outline:3px solid #d8a648;outline-offset:3px}button:disabled{cursor:not-allowed;opacity:.48}.sidebar{position:fixed;width:212px;inset:0 auto 0 0;background:#123b34;color:#edf4ef;padding:36px 24px;display:flex;flex-direction:column}.brand{display:flex;align-items:center;gap:12px;color:inherit;text-decoration:none;font-size:20px;font-weight:700}.brand-icon{background:#d4e6ba;color:#173e32;border-radius:10px;width:35px;height:35px;display:grid;place-items:center;font:italic 700 28px Georgia}.university{font-size:9px;letter-spacing:1.8px;margin-top:20px;color:#9eb9ae}.sidebar nav{margin-top:55px}.nav-active{display:block;background:#254c43;border-radius:8px;padding:14px;font-size:13px}.sidebar-footer{margin-top:auto;font-size:11px;color:#b6cabf;white-space:nowrap}.dot{display:inline-block;background:#c9dda9;width:6px;height:6px;border-radius:50%;margin-right:5px}main{margin-left:212px;padding:44px 42px;width:calc(100% - 212px);max-width:1510px}header{display:flex;justify-content:space-between;align-items:flex-start;margin-bottom:26px}.eyebrow{font-size:10px;letter-spacing:2.2px;font-weight:700;color:#698178;margin:0 0 12px}h1{font-size:29px;line-height:1.4;margin:0;font-weight:650;letter-spacing:-.7px}.subtitle{font-size:13px;color:#71817a;margin:12px 0 0}.chip{font-size:11px;border:1px solid #cedbd1;border-radius:20px;padding:7px 12px;display:inline-block;white-space:nowrap;color:#446958}.notice{padding:13px 17px;border:1px solid #e3d7b4;background:#fbf6e8;color:#76613b;border-radius:9px;font-size:12px;line-height:1.65;margin-bottom:22px}.controls{display:grid;grid-template-columns:1.2fr 1fr auto;align-items:center;gap:30px;background:white;padding:23px;border:1px solid #e0e6df;border-radius:12px}.label{display:block;font-size:12px;font-weight:600;margin-bottom:11px}.segments{display:flex;border-radius:8px;padding:3px;background:#eef2ed;max-width:235px}.segments button{padding:10px 16px;flex:1;white-space:nowrap;background:transparent;color:#6b7d73}.segments button.selected{background:white;color:#173f32;box-shadow:0 1px 4px #183d3212;font-weight:650}.controls p{margin:9px 0 0;font-size:10px;color:#7b897e}.rate{display:block}.rate .label{display:flex;justify-content:space-between}.rate output{font-size:18px;color:#2a6049}.rate input{width:100%;accent-color:#35694e}.rate-ticks{display:flex;justify-content:space-between;font-size:10px;color:#87948b}.actions{display:flex;flex-direction:column;gap:9px;min-width:150px}.primary{padding:12px 20px;background:#1f5640;color:white}.secondary{padding:11px 20px;border:1px solid #d5dfd3;background:white;color:#335b44}.stats{display:grid;grid-template-columns:repeat(4,1fr);gap:17px;margin:22px 0}.stats>div{padding:20px 24px;background:#fff;border-radius:10px;border:1px solid #e1e7df}.stats span{display:block;color:#7c8b80;font-size:11px}.stats strong{display:block;font-size:31px;font-weight:550;margin-top:10px;font-variant-numeric:tabular-nums}.stats .unverified{font-size:17px;color:#98753c;margin-top:20px}.course-panel{border-radius:12px;border:1px solid #e0e6df;background:#fff;overflow:hidden}.course-heading{padding:23px;display:flex;align-items:center;justify-content:space-between;border-bottom:1px solid #e8ece6;gap:20px}.subtle{border:0;background:#f0f4ed;font-size:10px;padding:5px 9px}.course-heading h2{font-size:15px;line-height:1.7;margin:10px 0 5px;font-weight:600;max-width:700px}.course-heading p{font-size:11px;color:#7a897e;margin:0}.queue-count{white-space:nowrap;font-size:12px;color:#467053}.lesson{display:grid;grid-template-columns:40px minmax(200px,1fr) 110px 155px;gap:16px;align-items:center;padding:17px 24px;border-bottom:1px solid #eef1eb}.lesson:last-child{border:0}.ordinal{font-size:12px;color:#92a08e;font-variant-numeric:tabular-nums}.lesson h3{margin:0 0 6px;font-size:13px;font-weight:500;overflow-wrap:anywhere}.lesson small{font-size:10px;color:#829080}.duration{font-size:12px;color:#5f7564;font-variant-numeric:tabular-nums}.deadline{font-size:11px;color:#71816f}.expired{color:#a87644}.badge{font-size:9px;border-radius:4px;background:#f5eee0;color:#8d6938;padding:3px 6px;margin-left:8px;white-space:nowrap}footer{font-size:10px;color:#8a978b;padding:20px 0;line-height:1.8}#empty{padding:30px;color:#5c7764;font-size:14px}@media(max-width:1100px){.sidebar{width:170px;padding:30px 18px}main{margin-left:170px;width:calc(100% - 170px);padding:30px 25px}.controls{grid-template-columns:1fr 1fr;gap:20px}.actions{grid-column:1/-1;flex-direction:row;justify-content:flex-end}.lesson{grid-template-columns:24px minmax(180px,1fr) 80px 130px;gap:10px}.stats>div{padding:16px}.sidebar-footer{font-size:9px}}@media(max-width:720px){.sidebar{display:none}main{margin:0;width:100%;padding:24px 16px}h1{font-size:23px}header{gap:15px}.controls{grid-template-columns:1fr}.actions{grid-column:auto;justify-content:stretch}.actions button{flex:1}.stats{grid-template-columns:1fr 1fr;gap:10px}.lesson{grid-template-columns:22px 1fr 68px}.deadline{grid-column:2/-1}.course-heading{padding:18px}.course-heading h2{font-size:13px}.lesson{padding:15px 18px}}\n\n.connection {display:flex;align-items:center;gap:14px;margin:0 0 22px;font-size:12px;flex-wrap:wrap;color:#69806e}\n.connection select {border:1px solid #d7e1d5;border-radius:7px;padding:9px;max-width:440px;background:#fff;color:#335b44;font:inherit}\n.test-lock {display:flex;align-items:center;gap:7px;margin-left:auto;font-size:11px}\n.test-lock input {accent-color:#35694e}\n.catalog {display:flex;gap:12px;flex-wrap:wrap;margin-bottom:18px}\n.catalog-item {display:flex;flex-direction:column;align-items:flex-start;gap:8px;border:1px solid #dce5d7;background:white;padding:14px;max-width:360px;text-align:left;color:#355b41}\n.catalog-item small {color:#84917d;font-size:10px}\n.catalog-item:disabled {opacity:.7;cursor:default}\n.run-panel {border:1px solid #e0e6df;border-radius:10px;background:#fff;margin-top:22px;padding:20px 24px}\n.run-panel h2 {font-size:14px;margin:0 0 12px;font-weight:600}\n#run-status {font-size:12px;color:#56764e;line-height:1.8}\n#run-log {font-size:11px;color:#7e8f75;padding-left:20px;line-height:2}\n@media(max-width:720px){.connection select{width:100%;max-width:100%}.test-lock{margin-left:0}.actions{flex-wrap:wrap}}\n.sidebar nav button{display:flex;align-items:center;gap:9px;width:100%;background:transparent;color:inherit;padding:14px;border-radius:8px;font-size:13px;text-align:left;margin-bottom:6px}\n.sidebar nav button:hover{background:#1b463c}\n.sidebar nav button.nav-active{background:#254c43}\n.nav-icon{width:14px;color:#c9dda9}\n.help{display:grid;gap:14px;max-width:920px}\n.help section{background:#fff;border:1px solid #e0e6df;border-radius:12px;padding:22px 24px}\n.help h2{font-size:15px;margin:0 0 12px;font-weight:650}\n.help p,.help li,.help dd{font-size:13px;line-height:1.9;color:#4e6557}\n.help p{margin:0}\n.help ol,.help ul{margin:0;padding-left:22px}\n.help li{margin:5px 0}\n.help-tip{border-left:3px solid #d8a648;background:#fbf6e8;padding:12px 15px;border-radius:6px;font-size:12px;line-height:1.8;color:#76613b}\n.help-faq{display:grid;gap:12px;margin:0}\n.help-faq dt{font-size:13px;font-weight:650;color:#2d5943}\n.help-faq dd{margin:3px 0 0}\n\n.ky-panel[hidden]{display:none}.ky-panel{position:fixed;inset:0;z-index:2147483647;overflow:auto;background:#f4f6f4;color:#172e2b}.ky-layout{display:flex;min-height:100vh}.ky-close{position:fixed;right:18px;top:8px;z-index:2147483647;background:#1f5640;color:white;padding:7px 12px}.ky-float{position:fixed;right:22px;bottom:24px;z-index:2147483646;background:#1f5640;color:white;border:1px solid #82a27e;box-shadow:0 4px 18px #0002;padding:13px 19px;border-radius:24px;font-size:13px;cursor:pointer}.sidebar a{pointer-events:none}.lang-switch{display:flex;gap:6px;margin-left:8px}.lang-switch button{border:1px solid #d7e1d5;background:#fff;color:#335b44;border-radius:7px;padding:7px 10px;font:inherit;font-size:11px;cursor:pointer}.lang-switch button.selected{background:#1f5640;border-color:#1f5640;color:#fff}\n.theme-picker{display:inline-flex;align-items:center;gap:8px;margin-inline-start:auto;font-weight:600}\n.connection .theme-picker select{width:auto;padding:7px 10px;font-weight:500;cursor:pointer}\n.theme-picker select:focus-visible{outline:3px solid #d8a648;outline-offset:3px}\n@media(max-width:720px){.theme-picker,.lang-switch{margin-inline-start:0}}\n:host([data-theme=\"dark\"]){\n  color-scheme:dark;\n  --ky-base:#101917;--ky-surface:#192622;--ky-raised:#243630;\n  --ky-line:#354a42;--ky-text:#e9f2ed;--ky-muted:#b0c4bb;\n  --ky-mint:#9de3bb;--ky-gold:#f3ca89;\n  background:transparent;color:var(--ky-text)\n}\n:host([data-theme=\"dark\"]) .ky-panel{background:var(--ky-base);color:var(--ky-text);accent-color:var(--ky-mint)}\n:host([data-theme=\"dark\"]) .sidebar{background:#0b221e;border-right:1px solid var(--ky-line)}\n:host([data-theme=\"dark\"]) :is(.controls,.stats>div,.catalog-item,.course-panel,.run-panel,.help section){\n  background:var(--ky-surface);border-color:var(--ky-line);color:var(--ky-text)\n}\n:host([data-theme=\"dark\"]) :is(.lesson,.course-heading,.chip){border-color:var(--ky-line)}\n:host([data-theme=\"dark\"]) :is(.connection,.subtitle,.eyebrow,.controls p,.rate-ticks,.stats span,.catalog-item small,.course-heading p,.ordinal,.lesson small,.duration,.deadline:not(.expired),footer,#empty,#run-log,.help p,.help li,.help dd){color:var(--ky-muted)}\n:host([data-theme=\"dark\"]) :is(.queue-count,.chip,.rate output,#run-status,.help-faq dt){color:var(--ky-mint)}\n:host([data-theme=\"dark\"]) :is(.notice,.help-tip,.badge){background:#352c1e;color:var(--ky-gold);border-color:#765c34}\n:host([data-theme=\"dark\"]) :is(.deadline.expired,.stats .unverified){color:var(--ky-gold)}\n:host([data-theme=\"dark\"]) :is(.secondary,.lang-switch button,.connection select,.subtle){background:var(--ky-raised);border-color:#486156;color:var(--ky-text)}\n:host([data-theme=\"dark\"]) .segments{background:var(--ky-base)}\n:host([data-theme=\"dark\"]) .segments button{color:var(--ky-muted)}\n:host([data-theme=\"dark\"]) :is(.segments button.selected,.lang-switch button.selected,.primary,.ky-float){background:var(--ky-mint);color:#102e23;border-color:var(--ky-mint)}\n:host([data-theme=\"dark\"]) .ky-close{background:#305546;color:var(--ky-text)}\n:host([data-theme=\"dark\"]) .rate input{accent-color:var(--ky-mint)}\n:host([data-theme=\"dark\"]) button:disabled{opacity:.63}\n:host([data-theme=\"dark\"]) button:enabled:hover{filter:brightness(1.13)}\n\n/* Allow translated labels to wrap without pushing controls out of their cards. */\n.brand-icon{flex:none}\n.brand,.sidebar nav button,.sidebar-footer{overflow-wrap:anywhere;line-height:1.4}\n.sidebar-footer{white-space:normal}\n.controls>*,.course-heading>*,.lesson>*,.connection>*{min-width:0}\n.segments{width:fit-content;max-width:100%}\n.segments button{flex:1 1 auto;min-width:0;white-space:normal;overflow-wrap:anywhere;line-height:1.45}\n.rate input{display:block;margin:4px 0}\n.rate .label{align-items:center;gap:10px}\n.actions{flex-wrap:wrap}\n.catalog-item{max-width:min(100%,360px)}\n.catalog-item,.course-heading,.run-panel,.help,.connection,.lesson{overflow-wrap:anywhere}\n.queue-count,.course-heading .chip,.badge{white-space:normal}\n.queue-count{flex-shrink:0;max-width:42%;text-align:end;line-height:1.6}\n@media(max-width:1100px){\n  .segments button{padding-inline:10px}\n  .sidebar nav button{padding-inline:9px}\n}\n@media(max-width:720px){\n  main{padding-top:50px}\n  .course-heading,header{align-items:flex-start;flex-direction:column;gap:12px}\n  .queue-count{max-width:100%;text-align:start}\n  .actions button{flex:1 1 125px}\n}\n#ky-trace{margin:12px 0;font-size:12px}\n#ky-trace summary{cursor:pointer}\n#ky-trace pre{white-space:pre-wrap;overflow-wrap:anywhere;line-height:1.55;max-height:280px;overflow:auto}\n.ky-wake-row,.ky-unattended-row{gap:6px 12px;line-height:1.55;color:var(--ky-muted,#50675c)}\n:is(.ky-wake-row,.ky-unattended-row) label{display:flex;align-items:center;gap:4px;cursor:pointer;font-weight:600;color:var(--ky-text,#244638)}\n:is(.ky-wake-row,.ky-unattended-row) input{flex:none;cursor:pointer;accent-color:var(--ky-mint,#35694e)}\n.ky-unattended-row label:has(:disabled),#ky-unattended:disabled{cursor:default}\n.ky-unattended-row label span{min-width:0}\n#ky-wake-status{font-weight:600}\n#ky-wake-status[data-state=\"held\"]{color:var(--ky-mint,#23623b)}\n#ky-wake-status:is([data-state=\"denied\"],[data-state=\"unavailable\"],[data-state=\"released\"]){color:var(--ky-gold,#80531d)}\n#ky-wake-hint,#ky-unattended-hint{flex-basis:100%}\n#outcomes summary,#outcomes li{line-height:1.6;overflow-wrap:anywhere}\n#outcomes summary{cursor:pointer}\n#ky-open-prompt[hidden],#ky-retry-open[hidden]{display:none}\n#ky-open-prompt{background:var(--ky-surface,#fffaf0);color:var(--ky-text,#213f35);border:1px solid var(--ky-gold,#c79b4a);border-radius:12px;padding:16px;margin:10px 0 16px;line-height:1.55;font-size:14px;overflow-wrap:anywhere}\n.ky-panel[hidden]~#ky-open-prompt{position:fixed;bottom:78px;right:20px;z-index:2147483647;width:350px;max-width:calc(100vw - 40px);max-height:65vh;overflow:auto;box-sizing:border-box;box-shadow:0 8px 30px #0002}\n#ky-prompt-note{margin-top:6px}\n#ky-retry-open{margin-top:12px;max-width:100%;white-space:normal;line-height:1.4;overflow-wrap:anywhere}\n";
 
 // 界面三语：中文 / English / 한국어。默认中文，保持既有行为。
 const KY_LANGS=['zh','en','ko'];
@@ -401,7 +505,13 @@ const KY_UI={
     'help.rate':"倍速会缩短出勤要求吗？",
     'help.rateBody':"1–16× 是期望播放速度。请看面板的实际倍速和平台记录的学习时长。视频播完后，如果平台记录还没达到要求，队列可能继续等待。",
     'help.dialogs':"要打开“自动确认工作页弹窗”吗？",
-    'help.dialogsBody':"可以保持关闭。开启后仅本轮工作页会自动确认可识别的普通课程提示。遇到登录、身份验证或其他设备提示，请切回播放页亲自处理。确认弹窗不代表保存成功。",
+    'help.dialogsBody':"离开电脑前，建议勾选“自动确认工作页弹窗（仅本轮）”。这个选项默认关闭，只在本轮确认已识别的普通课程提示。登录、身份验证和未识别的提示仍须亲自处理。是否保存成功请以平台记录为准。",
+    'help.unattended':"“无人看守时优先继续”怎样工作？",
+    'help.unattendedBody':"默认开启，可在开始前更改。它不会替你授权自动确认。遇到未授权的普通打开提示时，你有 30 秒可以在原工作页点“重新打开本节”。仍未确认时，本节会标为“暂缓待补试”。队列先播其他可播视频，离开这门课前最多再试一次，仍打不开就记录为已跳过。",
+    'help.device':"其他设备正在观看时会怎样？",
+    'help.deviceBody':"开启“无人看守时优先继续”后，队列会依次等待 1、3、5 分钟再尝试打开原视频。仍有冲突时会等你处理。提示中显示下次重试的本地时间。你可以随时在原工作页点“重新打开本节”亲自处理。脚本不会自动同意切换设备或断开其他设备。",
+    'help.wake':"暂停或缓冲时怎样保持屏幕常亮？",
+    'help.wakeBody':"“队列运行时保持屏幕常亮”默认开启。让本轮管理页或播放页保持可见，查看选项旁的当前页状态。切回标签页时，脚本会重新申请唤醒锁。浏览器或系统节电策略可能拒绝或撤销请求，电脑仍可能休眠。队列结束或取消勾选后，脚本会释放唤醒锁。",
     'help.results':"停止与核验",
     'help.stop':"怎样提前结束？",
     'help.stopBody':"点一次“停止并保存”，等“运行记录”显示结果再关页。如果显示“保存未确认”或“记录未增加”，请回到平台刷新原课时，核对累计时长。",
@@ -413,9 +523,9 @@ const KY_UI={
     'help.empty':"没有读到课时",
     'help.emptyBody':"确认当前打开的是课程首页，等课时列表加载完整，再点“读取所选范围”。如果还在视频播放页，请先用平台的结束按钮退出。",
     'help.stuck':"播放卡住或视频没加载",
-    'help.stuckBody':"切回播放页，查看是否有弹窗、自动播放限制或后台节电暂停。保持播放页在前台，检查网络和实际播放状态。页面开着不保证平台会计时。",
+    'help.stuckBody':"切回播放页，查看是否有弹窗、自动播放限制或后台节电暂停。如果播放器已暂停，请手动恢复播放。队列会保留位置并等待。页面开着不保证平台会计时。",
     'help.reset':"停止后一直没有响应",
-    'help.resetBody':"先等约 1 分钟。仍无响应时，再用“强制重置”放弃本轮。它不会再次尝试保存。关闭残留的工作页，核对平台记录后再启动。"
+    'help.resetBody':"请先展开运行记录下方的“运行诊断”。翻页后若显示正在确认工作页身份，请保留原标签页，等待自动重试。若视频仍在播放且重试失败，请用原播放器的「출석(종료)」退出并核对进度。若提示心跳中断，请核对平台进度，关闭旧工作页后再点“强制重置”。正常停止时先等约 1 分钟。仍无响应时，再用“强制重置”放弃本轮。它不会再次尝试保存。关闭残留的工作页，核对平台记录后再启动。"
   },
   en:{
     brand:'Learning Queue',nav:'Courses & Queue','nav.help':'How to use',
@@ -472,7 +582,13 @@ const KY_UI={
     'help.rate':"Does faster playback reduce required study time?",
     'help.rateBody':"1–16× is the requested speed. Check the actual speed and the study time recorded by e-Class. The queue may wait after a video ends if recorded time is still short.",
     'help.dialogs':"Should I enable automatic confirmation?",
-    'help.dialogsBody':"You can leave it off. When enabled, it confirms recognized routine course prompts in this run’s worker tab. Handle sign-in, identity or other-device prompts yourself in that tab. Confirming a prompt does not prove a save succeeded.",
+    'help.dialogsBody':"If you plan to step away, consider enabling “Auto-confirm worker dialogs this run”. It is off by default and only confirms recognized routine course prompts for this run. Handle sign-in, verification and unfamiliar prompts yourself. Check e-Class to confirm that it saved your progress.",
+    'help.unattended':"How does “Keep going when unattended” work?",
+    'help.unattendedBody':"It is on by default and can be changed before starting. Automatic confirmation requires separate consent. If you have not authorized a routine playback prompt, you have 30 seconds to click “Reopen video” in the original worker tab. Without confirmation, the video appears under “Deferred for retry”. Other available videos play first. The queue retries once at most before leaving this course and marks the video as skipped if it still cannot open.",
+    'help.device':"What if another device is playing the video?",
+    'help.deviceBody':"With “Keep going when unattended” enabled, the queue waits 1, then 3, then 5 minutes between attempts to reopen the same video. If the conflict persists, it waits for you. The next retry appears in local time. You can click “Reopen video” in the original worker tab at any time. The script never approves a device switch or disconnects another device on its own.",
+    'help.wake':"Can I keep the screen awake while a video is paused or buffering?",
+    'help.wakeBody':"“Keep screen awake while the queue runs” is on by default. Keep the original queue tab or the player tab visible and check its status next to the option. The script requests a wake lock again when you return. Your browser or system may deny or release the lock to save power, so your computer may still sleep. The lock is released when the queue ends or you turn the option off.",
     'help.results':"Stop and check results",
     'help.stop':"How do I stop early?",
     'help.stopBody':"Click “Stop & save” once. Wait for the run log before closing tabs. If the save is unconfirmed or the time did not increase, refresh the original lesson in e-Class and check its recorded time.",
@@ -484,9 +600,9 @@ const KY_UI={
     'help.empty':"No lessons found",
     'help.emptyBody':"Open the course home and wait for the full lesson list, then scan again. If a video is open, use the platform’s exit button first.",
     'help.stuck':"Playback stalls or the video never loads",
-    'help.stuckBody':"Bring the player tab to the foreground. Check for prompts, blocked autoplay or power saving that paused a background tab. Check the connection and confirm playback resumes. An open tab alone does not guarantee credit.",
+    'help.stuckBody':"Bring the player tab to the foreground. Check for prompts, blocked autoplay or power saving that paused a background tab. If paused, resume playback in the player. The queue waits at the current position. An open tab alone does not guarantee credit.",
     'help.reset':"No response after stopping",
-    'help.resetBody':"Wait about a minute. If the queue is still stuck, use “Force reset” to abandon this run. It makes no further save attempt. Close any remaining worker tab and verify progress in e-Class before restarting."
+    'help.resetBody':"Open Run diagnostics below the log. Keep the worker open while the queue rechecks its identity. If recovery fails while a video is playing, use 출석(종료) in the original player and check your progress. If the heartbeat has stopped, check progress and close the worker before using Force reset. For a normal stop, wait about a minute. If the queue is still stuck, use “Force reset” to abandon this run. It makes no further save attempt. Close any remaining worker tab and verify progress in e-Class before restarting."
   },
   ko:{
     brand:'학습 대기열',nav:'강좌와 대기열','nav.help':'사용 안내',
@@ -543,7 +659,13 @@ const KY_UI={
     'help.rate':"배속을 높이면 출석 인정 시간이 줄어드나요?",
     'help.rateBody':"1–16배속은 희망 속도입니다. 실제 배속과 e-Class에 기록된 학습 시간을 확인하세요. 영상이 끝나도 인정 시간이 부족하면 대기할 수 있습니다.",
     'help.dialogs':"자동 확인을 켜야 하나요?",
-    'help.dialogsBody':"기본값인 꺼짐으로 두어도 됩니다. 켜면 이번 실행의 작업 탭에서 식별된 일반 강의 안내만 자동 확인합니다. 로그인, 본인 인증, 다른 기기 관련 안내는 재생 탭에서 직접 처리하세요. 확인창을 승인해도 저장이 보장되지는 않습니다.",
+    'help.dialogsBody':"자리를 비울 때는 ‘이번 작업 창에서만 자동 확인’을 켜는 것이 좋습니다. 기본값은 꺼짐이며, 이번 실행에서 식별된 일반 강의 안내만 자동 확인합니다. 로그인, 본인 인증, 알 수 없는 안내는 직접 처리해야 합니다. 저장 여부는 e-Class 기록에서 확인하세요.",
+    'help.unattended':"‘자리 비움 중에도 계속 진행’은 어떻게 작동하나요?",
+    'help.unattendedBody':"기본으로 켜져 있으며 시작 전에 변경할 수 있습니다. 자동 확인은 별도로 동의해야 합니다. 동의하지 않은 일반 재생 안내가 뜨면 30초 안에 기존 작업 탭에서 ‘영상 다시 열기’를 누를 수 있습니다. 확인이 없으면 영상을 ‘재시도 예정’으로 표시하고 다른 재생 가능한 영상부터 재생합니다. 강좌를 떠나기 전에 최대 한 번 더 시도하고 여전히 열리지 않으면 건너뜁니다.",
+    'help.device':"다른 기기에서 시청 중이면 어떻게 되나요?",
+    'help.deviceBody':"‘자리 비움 중에도 계속 진행’을 켜면 1분, 3분, 5분씩 차례로 기다린 뒤 같은 영상을 다시 엽니다. 그래도 다른 기기에서 시청 중이면 직접 처리할 때까지 기다립니다. 다음 시도는 현지 시각으로 표시됩니다. 언제든 기존 작업 탭에서 ‘영상 다시 열기’를 눌러 직접 처리할 수 있습니다. 스크립트는 기기 전환에 자동으로 동의하거나 다른 기기의 연결을 끊지 않습니다.",
+    'help.wake':"영상이 일시 정지되거나 버퍼링 중일 때 화면을 계속 켜 두려면 어떻게 하나요?",
+    'help.wakeBody':"‘대기열 실행 중 화면 켜짐 유지’는 기본으로 켜져 있습니다. 이번 대기열을 시작한 탭이나 재생 탭을 화면에 띄우고 옵션 옆에서 해당 탭의 상태를 확인하세요. 탭으로 돌아오면 스크립트가 화면 켜짐 유지를 다시 요청합니다. 브라우저나 시스템의 절전 설정에 따라 요청이 거부되거나 해제되어 컴퓨터가 절전 모드로 전환될 수 있습니다. 대기열이 끝나거나 옵션을 끄면 화면 켜짐 유지가 해제됩니다.",
     'help.results':"중지 및 결과 확인",
     'help.stop':"중간에 어떻게 종료하나요?",
     'help.stopBody':"‘중지 및 저장’을 한 번 누르고 실행 기록에 결과가 표시될 때까지 기다리세요. 저장을 확인할 수 없거나 시간이 늘지 않았다면 e-Class에서 원래 차시를 새로고침해 누적 시간을 확인하세요.",
@@ -555,9 +677,9 @@ const KY_UI={
     'help.empty':"차시가 보이지 않을 때",
     'help.emptyBody':"강좌 홈에서 차시 목록이 모두 뜬 뒤 다시 읽으세요. 영상을 보고 있다면 먼저 플랫폼의 종료 버튼으로 나가세요.",
     'help.stuck':"재생이 멈추거나 영상이 열리지 않을 때",
-    'help.stuckBody':"재생 탭을 앞으로 가져오세요. 확인창, 자동 재생 차단, 백그라운드 절전으로 인한 일시 정지를 확인하세요. 네트워크와 실제 재생 상태를 확인하세요. 탭을 열어 두는 것만으로 출석이 보장되지는 않습니다.",
+    'help.stuckBody':"재생 탭을 앞으로 가져오세요. 확인창, 자동 재생 차단, 백그라운드 절전으로 인한 일시 정지를 확인하세요. 일시 정지되었다면 직접 재생을 재개하세요. 대기열은 현재 위치에서 기다립니다. 탭을 열어 두는 것만으로 출석이 보장되지는 않습니다.",
     'help.reset':"중지 후 응답이 없을 때",
-    'help.resetBody':"약 1분간 기다리세요. 계속 응답이 없으면 ‘강제 초기화’로 이번 실행을 종료하세요. 추가 저장은 시도하지 않습니다. 남아 있는 작업 탭을 닫고 플랫폼 기록을 확인한 후 다시 시작하세요."
+    'help.resetBody':"실행 기록 아래의 실행 진단을 확인하세요. 작업 탭을 다시 확인하는 동안 기존 탭을 열어 두세요. 복구되지 않고 영상이 재생 중이라면 원래 창에서 출석(종료)을 누르고 진도를 확인하세요. 응답 중단 안내가 뜨면 진도를 확인하고 기존 탭을 닫은 후 강제 초기화하세요. 정상 중지 시에는 약 1분간 기다리세요. 계속 응답이 없으면 ‘강제 초기화’로 이번 실행을 종료하세요. 추가 저장은 시도하지 않습니다. 남아 있는 작업 탭을 닫고 플랫폼 기록을 확인한 후 다시 시작하세요."
   }
 };
 
@@ -598,17 +720,17 @@ const KY_LOC_RULES=[
   [/^未找到平台出勤／结束按钮。$/,"Could not find the platform's attendance/exit button.",'플랫폼의 출석/종료 버튼을 찾지 못했습니다.'],
   [/^媒体停滞，正在重新加载原播放器一次。$/,'Media stalled; reloading the original player once.','미디어가 멈춰 원래 플레이어를 한 번 다시 로드합니다.'],
   [/^媒体加载失败，正在重新加载原播放器重试。$/,'Media failed to load; reloading the original player to retry.','미디어 로드에 실패해 원래 플레이어를 다시 로드해 재시도합니다.'],
-  [/^媒体 45 秒没有推进，正在先重试播放。$/,'Media did not advance for 45 s; retrying playback first.','미디어가 45초 동안 진행되지 않아 먼저 재생을 재시도합니다.'],
+  [/^媒体 (\d+) 秒没有推进，正在先重试播放。$/,'Media stalled for $1 s. Retrying playback.','미디어가 $1초 동안 진행되지 않아 재생을 재시도합니다.'],
   [/^浏览器阻止自动播放，请手动开始后重新运行。$/,'The browser blocked autoplay; start it manually and run again.','브라우저가 자동 재생을 차단했습니다. 직접 시작한 뒤 다시 실행하세요.'],
   [/^播放器无法继续。$/,'The player cannot continue.','플레이어를 계속할 수 없습니다.'],
   [/^播放器报告媒体错误；重试后仍无法加载。$/,'The player reported a media error; it still will not load after retries.','플레이어가 미디어 오류를 보고했으며 재시도 후에도 로드되지 않습니다.'],
   [/^原播放器报告媒体加载错误；重试后仍无法加载。$/,'The original player reported a media load error; it still will not load after retries.','원래 플레이어가 미디어 로드 오류를 보고했으며 재시도 후에도 로드되지 않습니다.'],
   [/^播放器存在多个媒体元素。$/,'The player contains multiple media elements.','플레이어에 미디어 요소가 여러 개 있습니다.'],
   [/^播放器跨域，当前权限无法控制。$/,'The player is cross-origin and cannot be controlled with the current permissions.','플레이어가 교차 출처이며 현재 권한으로 제어할 수 없습니다.'],
-  [/^45 秒内未加载媒体。$/,'Media did not load within 45 s.','45초 안에 미디어가 로드되지 않았습니다.'],
+  [/^(\d+) 秒内未加载媒体。$/,'Media did not load within $1 s.','$1초 안에 미디어가 로드되지 않았습니다.'],
   [/^视频源加载失败；重试后仍无法加载。$/,'The video source failed to load; it still will not load after retries.','동영상 소스 로드에 실패했으며 재시도 후에도 로드되지 않습니다.'],
   [/^视频元数据加载超时。$/,'Video metadata timed out while loading.','동영상 메타데이터 로드 시간이 초과되었습니다.'],
-  [/^媒体 45 秒没有推进。$/,'Media did not advance for 45 s.','미디어가 45초 동안 진행되지 않았습니다.'],
+  [/^媒体 (\d+) 秒没有推进。$/,'Media did not advance for $1 s.','미디어가 $1초 동안 진행되지 않았습니다.'],
   [/^平台重置了播放速度，已按实际速度 (.+?)× 继续，优先完成课程。$/,'The platform reset the playback speed; continuing at the actual $1× to finish the course first.','플랫폼이 재생 속도를 초기화해 실제 $1×로 계속하며 강좌 완료를 우선합니다.'],
   [/^出勤状态请求超时$/,'Attendance status request timed out','출석 상태 요청 시간 초과'],
   [/^出勤状态请求失败 ?(\d*)$/,'Attendance status request failed $1','출석 상태 요청 실패 $1'],
@@ -709,25 +831,40 @@ let kyTab={},kyChild=null,kyBusy=false,kyAttendanceBusy=false,kyRender=()=>{};
 const kyLoad=()=>{const s=GM_getValue(KY_STORE,{catalog:{},run:null})||{};if(!s.catalog||typeof s.catalog!=='object')s.catalog={};if(s.run===undefined)s.run=null;return s;};
 const kyStopRequested=r=>r&&GM_getValue(KY_STOP,null)?.token===r.token;
 const kyApplyStop=state=>{const r=state.run;if(r?.status==='running'&&kyStopRequested(r)){r.status='stopping';r.stopAt=GM_getValue(KY_STOP).at;}return state;};
-const kySave=state=>{
+const kySave=(state,{starting=false,guard}={})=>{
+  const current=kyLoad().run;
+  if(guard&&!guard(current))return false;
+  if(!starting&&state.run&&current){
+    if(state.run.token!==current.token||(!kyActive(current)&&kyActive(state.run)))return false;
+  }
   kyApplyStop(state);
   const r=state.run;
+  if(r&&r.status!=='running')delete r.openPrompt;
   if(r&&!['running','stopping'].includes(r.status)){
-    r.waitingAt=0;
+    r.waitingAt=0;kyFinishDeferred(r);
     for(const x of Object.values(r.results||{}))if(['pending','retrying'].includes(x.status))x.status='unknown';
   }
-  GM_setValue(KY_STORE,state);kyRender();
+  GM_setValue(KY_STORE,state);kySyncWake(r);kyRenderSafe();return true;
 };
 const kyPrefs=()=>GM_getValue('kyungnam-queue-settings',{mode:'current',rate:1});
-const kyOwn=r=>r&&kyTab.kyQueueToken===r.token&&(!r.ownerId||r.ownerId===kyTab.kyQueueId);
+const kyOwn=r=>!kyPageAway&&!!r?.token&&!!r.ownerId&&kyTab.kyQueueToken===r.token&&kyTab.kyQueueId===r.ownerId;
 const kyHidden=()=>typeof document!=='undefined'&&document.visibilityState==='hidden';
 const kyGrace=(visible,hidden)=>kyHidden()?hidden:visible;
 function kyLog(r,text){r.message=kyLoc(text);r.logs=[...(r.logs||[]),{at:new Date().toISOString(),text:r.message}].slice(-100);}
 function kyCloseWorker(){globalThis.__kyQueueController?.stop();if(kyOwn(kyLoad().run))window.close();}
-function kyFail(state,error){state.run.status='error';kyLog(state.run,error.message||String(error));kySave(state);kyCloseWorker();}
-function kyNavigate(state,url,phase){state.run.phase=phase;state.run.changedAt=Date.now();kySave(state);location.assign(url);}
+function kyFail(state,error){
+  state.run.status='error';kyLog(state.run,error.message||String(error));kySave(state);
+  if(state.run.interrupted)globalThis.__kyQueueController?.stop();
+  else kyCloseWorker();
+}
+function kyNavigate(state,url,phase){
+  state.run.phase=phase;state.run.changedAt=Date.now();
+  if(kySave(state)&&state.run.status==='running')location.assign(url);
+}
 function kyResetAttendance(r){
   r.saveReturnAttempts=0;r.saveReturnErrorAt=0;
+  r.deviceRetries=0;r.manualOpen=false;delete r.openPrompt;
+  r.mediaInfo=null;r.paused=false;r.returnReload=false;
   r.mediaTime=null;r.mediaDuration=null;r.lastMediaTick=null;r.actualRate=null;
   r.attendance=null;r.attendanceReadyCount=0;r.attendanceLastCheckAt=0;r.attendanceWaitStartedAt=0;
   r.attendanceWaitBudgetMs=0;r.attendanceLastLoggedValue=null;
@@ -741,6 +878,7 @@ function kyNextCourse(state){
     r.checkListAgain=false;r.secondPass=true;
     kyLog(r,kyT('retryList'));kyNavigate(state,KY_COURSE,'course');return;
   }
+  kyFinishDeferred(r,r.courseKey);
   r.secondPass=false;r.checkListAgain=false;r.courseIndex++;r.ignored=[];
   if(r.courseIndex>=r.courseKeys.length){
     const expired=r.issues.filter(x=>x.expired).length;
@@ -827,10 +965,17 @@ function kyAttendanceBudgetMs(r,unit){
   const budget=remaining===null?KY_ATT_FALLBACK_MS:remaining*1000+10*60*1000;
   return Math.min(KY_ATT_CAP_MS,Math.max(KY_ATT_MIN_MS,budget));
 }
-function kyAssertPlayer(r){
-  const page=readLmsPage();
+function kyWrongVideo(page,r){
+  return !!page.identityConflict||(page.lessonId!=null&&String(page.lessonId)!==String(r.lessonId))||
+    (page.unitId!=null&&String(page.unitId)!==String(r.unitId));
+}
+function kyAssertPlayer(r,page=readLmsPage()){
   assertCourseScope(page.courseKey,r);
   if(page.kind!=='player'||page.courseKey!==r.courseKey)throw new Error('课程身份发生变化，未操作其他课程。');
+  if(kyWrongVideo(page,r)){
+    r.interrupted=true;kyTrace('player-mismatch',r);
+    throw new Error(kyT('wrongVideo'));
+  }
 }
 function kyExitForVerify(state,r,message){
   if(!r||r.status!=='running'||r.attendanceExitStarted||!kyOwn(r))return;
@@ -848,7 +993,7 @@ function kyGiveUpAttendance(state,r,unit){
 }
 async function kyPollAttendance(state,r,force=false){
   if(kyAttendanceBusy)return;
-  if(!r||!kyOwn(r)||r.status!=='running'||!['playing','attendance-wait'].includes(r.phase))return;
+  if(!r||!kyOwn(r)||r.status!=='running'||r.paused||!['playing','attendance-wait'].includes(r.phase))return;
   const now=Date.now();
   if(!force&&now-(r.attendanceLastCheckAt||0)<KY_ATT_POLL_MS)return;
   r.attendanceLastCheckAt=now;kySave(state);
@@ -857,7 +1002,8 @@ async function kyPollAttendance(state,r,force=false){
     let unit=null,error=null;
     try{unit=await kyReadAttendance(r);}catch(e){error=e;}
     const s=kyLoad(),rr=s.run;
-    if(!rr||rr.waitingAt||rr.status!=='running'||kyStopRequested(rr)||rr.token!==r.token||!kyOwn(rr)||rr.unitId!==r.unitId||!['playing','attendance-wait'].includes(rr.phase))return;
+    if(!rr||rr.waitingAt||rr.paused||rr.status!=='running'||kyStopRequested(rr)||rr.token!==r.token||!kyOwn(rr)||rr.unitId!==r.unitId||!['playing','attendance-wait'].includes(rr.phase))return;
+    if(rr.phase==='playing'&&globalThis.__kyQueueController?.syncPaused?.())return;
     if(error||!unit){
       rr.attendanceErrors=(rr.attendanceErrors||0)+1;
       const fb=kyReadAttendanceFallback();
@@ -898,17 +1044,43 @@ async function kyPollAttendance(state,r,force=false){
     if(waited>(rr.attendanceWaitBudgetMs||KY_ATT_FALLBACK_MS)||stalled>KY_ATT_STALL_MS)kyGiveUpAttendance(s,rr,unit);
   }finally{kyAttendanceBusy=false;}
 }
+function kyMediaInfo(m){
+  const number=n=>Number.isFinite(n)?n:null;
+  const event=['init','attached','timeupdate','pause','playing','waiting','stalled','ended','error','AbortError'];
+  return {
+    mediaState:['paused','playing','buffering','ended','error'].includes(m.mediaState)?m.mediaState:'unknown',
+    paused:!!m.paused,ended:!!m.ended,readyState:number(m.readyState),errorCode:number(m.errorCode),
+    lastEvent:event.includes(m.lastEvent)?m.lastEvent:'unknown',
+    visibility:m.visibility==='hidden'?'hidden':'visible',stalledSeconds:number(m.stalledSeconds),
+    thresholdSeconds:number(m.thresholdSeconds)
+  };
+}
 function kyMedia(m){
   const state=kyLoad(),r=state.run;
   if(!kyOwn(r)||r.status!=='running'||kyStopRequested(r)||m.token!==r.token||m.unitId!==r.unitId||r.phase!=='playing')return;
   r.lastAlive=Date.now();
+  const previous=r.mediaInfo?.mediaState;
+  const wasPaused=r.paused;
+  r.mediaInfo=kyMediaInfo(m);
+  r.paused=m.type==='MEDIA_TICK'&&!!m.paused&&!m.ended;
+  if(m.type!=='MEDIA_TICK'||previous!==r.mediaInfo.mediaState){
+    kyTrace(m.type,r,r.mediaInfo);
+  }
   if(m.type==='MEDIA_RETRY'){r.lastMediaTick=Date.now();kyLog(r,m.message);kySave(state);return;}
-  if(m.type==='MEDIA_TICK'){r.actualRate=m.actualRate;r.mediaTime=m.mediaTime;r.mediaDuration=m.duration;r.lastMediaTick=Date.now();kySave(state);return;}
+  if(m.type==='MEDIA_TICK'){
+    if(Number.isFinite(m.actualRate))r.actualRate=m.actualRate;
+    if(Number.isFinite(m.mediaTime))r.mediaTime=m.mediaTime;
+    if(Number.isFinite(m.duration))r.mediaDuration=m.duration;
+    r.lastMediaTick=Date.now();
+    if(r.paused&&!wasPaused)kyLog(r,kyT('mediaPaused'));
+    else if(!r.paused&&wasPaused){r.attendanceLastCheckAt=0;kyLog(r,kyT('mediaResumed'));}
+    kySave(state);return;
+  }
   if(m.type==='MEDIA_ERROR'){
     // 自动播放被浏览器拒绝是确定性失败：不会再有媒体事件，直接停下等人处理。
     if(m.fatal===true){kyFail(state,new Error(kyLoc(m.message)||'播放器无法继续。'));return;}
     const played=Number.isFinite(r.mediaTime)&&r.mediaTime>=5;
-    r.phase='attendance-wait';r.mediaEnded=true;r.changedAt=Date.now();
+    r.phase='attendance-wait';r.mediaEnded=false;r.changedAt=Date.now();
     r.attendanceWaitStartedAt=Date.now();r.attendanceLastProgressAt=Date.now();
     // 出勤由平台的在场心跳累计，和视频流是否加载无关；媒体坏了也保持页面，
     // 等平台把出勤时间记够再保存。预算留给第一次出勤读数按实际剩余时间计算。
@@ -928,40 +1100,79 @@ function kyMedia(m){
     kyPollAttendance(state,r,true);
   }
 }
+// A delayed timer alone is never evidence of a successful navigation.
+function kyExpectedLanding(r,page){
+  const here=kyPageName();
+  if(['home-initial','home-next'].includes(r.phase)){
+    return here==='home'&&page.kind==='home'&&r.mode==='global'&&
+      page.courses.some(c=>c.allowed&&(r.phase==='home-initial'||c.key===r.courseKey));
+  }
+  if(!r.courseKey||page.courseKey!==r.courseKey)return false;
+  if(['course','confirm-lesson'].includes(r.phase)){
+    return here==='course'&&['course-list','course-detail'].includes(page.kind);
+  }
+  return ['detail','verify'].includes(r.phase)&&kySameDetail(r)&&page.kind==='detail'&&page.lessonId===r.lessonId;
+}
 function kyAdvance(){
   if(kyBusy||kyChecking)return;const state=kyApplyStop(kyLoad()),r=state.run;
-  if(r?.waitingAt)return;
-  if(r&&['running','stopping'].includes(r.status)&&!kyOwn(r)&&Date.now()-(r.lastAlive||0)>300000){r.status='error';kyLog(r,'检测到旧队列长时间无响应，已标记停止；如工作窗口仍在播放请手动关闭，然后可以重新开始。');kySave(state);return;}
-  // 强制重置等外部操作可能发生在没有窗口句柄的页面上；工作窗口自己发现
-  // 队列已终止时主动关闭，不再继续播放。
-  if(kyOwn(r)&&['stopped','error','complete','partial'].includes(r.status)){kyCloseWorker();return;}
-  if(!kyOwn(r)||!['running','stopping'].includes(r.status))return;
+  if(kyFirstAdvance){kyFirstAdvance=false;kyTrace('first-advance',r);}
+  if(kyPreviousWorker(r)||r?.waitingAt)return;
+  if(!kyOwn(r)){kyObserve(r,300000);return;}
+  if(!kyActive(r)){
+    if(r.interrupted)globalThis.__kyQueueController?.stop();
+    else kyCloseWorker();
+    return;
+  }
+  // The old document can continue running timers while the reload is in flight.
+  if(kyReloadAt)return;
   kyBusy=true;
   try{
     const now=Date.now();
     if(r.status==='stopping'&&now-r.stopAt>60000){r.status='stopped';kyLog(r,'停止等待已超时，保存结果未确认。');kySave(state);kyCloseWorker();return;}
-    if(r.needsSaveRefresh&&!location.pathname.endsWith('/online_learning_form.acl')){
-      const returned=new URL(location.href);
-      const ok=returned.pathname.endsWith('/activity_form.acl')&&returned.searchParams.get('m')==='lecture_weeks'&&returned.searchParams.get('n')===r.lessonId;
-      if(!ok){
-        if(/login|auth|signin/i.test(returned.pathname))throw new Error(kyT('manual'));
+    if(r.returnReload||(kyReturning(r)&&kyPageName()!=='player')){
+      if(!kySameDetail(r)){
+        if(kyPageName()!=='course'||/login|auth|signin/i.test(location.pathname)){
+          r.interrupted=true;throw new Error(kyT('manual'));
+        }
         // 保存后平台偶尔会落到课程页或其他页面：先给导航/重定向一点时间，
         // 再回到原课时核验，避免把已保存的结果当成失败。
         if(!r.saveReturnErrorAt)r.saveReturnErrorAt=now;
         if(now-r.saveReturnErrorAt<8000){r.lastAlive=now;kySave(state);return;}
         r.saveReturnErrorAt=0;
         if(!r.lessonId)throw new Error('保存返回的页面不是原视频课时，且缺少课时标识。');
-        // 跨文档保留本次保存的返回次数，防止平台持续重定向。
+        // The initial return and the following reload share a single redirect budget.
         if((r.saveReturnAttempts||0)>=KY_SAVE_RETURN_LIMIT){
-          r.needsSaveRefresh=false;
+          r.needsSaveRefresh=false;r.returnReload=false;
           r.status=r.status==='stopping'?'stopped':'error';
           kyLog(r,'保存后多次无法返回原课时，已停止跳转，保存结果未确认。');
           kySave(state);kyCloseWorker();return;
         }
-        r.saveReturnAttempts=(r.saveReturnAttempts||0)+1;
-        r.lastAlive=now;kySave(state);location.assign(kyLessonUrl(r.lessonId));return;
+        const landing=readLmsPage();
+        assertCourseScope(landing.courseKey,r);
+        if(landing.courseKey!==r.courseKey||!['course-list','course-detail'].includes(landing.kind))
+          throw new Error('课程身份发生变化，未操作其他课程。');
+        r.saveReturnAttempts=(r.saveReturnAttempts||0)+1;r.lastAlive=now;
+        r.returnReload=!r.needsSaveRefresh;
+        kyTrace('return-redirect',r);
+        if(kySave(state))location.assign(kyLessonUrl(r.lessonId));
+        return;
       }
-      r.saveReturnErrorAt=0;r.saveReturnAttempts=0;r.needsSaveRefresh=false;r.changedAt=now;r.lastAlive=now;kySave(state);location.reload();return;
+      if(r.needsSaveRefresh){
+        kyTrace('return-before-refresh',r);
+        r.needsSaveRefresh=false;r.returnReload=true;r.lastAlive=r.changedAt=now;
+        kyReloadAt=now;
+        kyLog(r,kyT('returned'));
+        if(kySave(state))location.reload();
+        return;
+      }
+      if(r.returnReload){
+        // The URL may arrive before the AJAX list. Keep the redirect count
+        // until we have actually read this lesson's units.
+        kyTrace('return-after-refresh',r);
+        r.returnReload=false;r.lastAlive=r.changedAt=now;
+        kyLog(r,kyT('checkingReturn'));
+        if(!kySave(state))return;
+      }
     }
     if(r.status==='stopping'){
       if(r.phase==='verify'&&r.attendanceExitStarted)r.phase='stopping-save';
@@ -996,6 +1207,7 @@ function kyAdvance(){
           assertCourseScope(saved.courseKey,r);
           if(saved.courseKey!==r.courseKey)throw new Error('保存后课程身份变化。');
           if(saved.kind!=='detail'||saved.lessonId!==r.lessonId||!saved.units.length)return;
+          r.saveReturnErrorAt=0;r.saveReturnAttempts=0;
           const after=saved.units.find(u=>u.id===r.unitId);
           if(!r.before||!r.unitId)throw new Error('缺少保存前的单元快照。');
           verifyUnit(r.before,after,0);
@@ -1010,9 +1222,18 @@ function kyAdvance(){
       }else{r.status='stopped';kyLog(r,'工作窗口已停止；未处于视频保存阶段。');}
       kySave(state);kyCloseWorker();return;
     }
-    const phaseLimit=kyGrace(120000,240000);
-    if(now-r.changedAt>phaseLimit&&!['playing','attendance-wait'].includes(r.phase))throw new Error('页面切换或保存超过 '+Math.round(phaseLimit/1000)+' 秒，未确认完成。');
-    r.lastAlive=now;
+    if(r.openPrompt&&r.phase==='opening'){
+      // Only an explicitly scheduled, scoped action can advance a held opening.
+      if(!kySameDetail(r)){
+        r.status='error';r.interrupted=true;kyLog(r,kyT('retryChanged'));kySave(state);return;
+      }
+      if(kyScheduledOpening(state,now))return;
+      if(now-r.lastAlive>=5000){r.lastAlive=now;kySave(state);}
+      return;
+    }
+    if(kyUnattended(r)&&r.phase==='opening'&&kySameDetail(r)&&now-r.changedAt>=kyGrace(45000,90000)){
+      kyDeferOpen(state,'deferTimeout',true);return;
+    }
     let page;
     try{page=readLmsPage();r.readErrorAt=0;}
     catch(e){
@@ -1022,6 +1243,20 @@ function kyAdvance(){
       if(now-r.changedAt<15000||now-r.readErrorAt<8000){r.lastAlive=now;kySave(state);return;}
       throw e;
     }
+    const phaseLimit=kyGrace(120000,240000);
+    const arrivedLate=kyUnattended(r)&&r.phase==='opening'&&kyPageName()==='player'&&page.kind==='player';
+    if(!arrivedLate&&now-r.changedAt>phaseLimit&&!['playing','attendance-wait'].includes(r.phase)){
+      // Grant one fresh render window after suspension, only on the expected page.
+      // Persist the marker so repeated document restarts cannot extend this phase.
+      const resumed=r.wakePhase===r.phase&&r.wakeAt===r.changedAt;
+      if(resumed||(kyLastAdvance&&now-kyLastAdvance<=phaseLimit)||!kyExpectedLanding(r,page))
+        throw new Error('页面切换或保存超过 '+Math.round(phaseLimit/1000)+' 秒，未确认完成。');
+      kyTrace(r.phase==='verify'?'return-wake':'navigation-wake',r);
+      r.wakePhase=r.phase;r.wakeAt=r.changedAt=r.lastAlive=now;
+      if(page.kind==='course-detail')r.courseDetailAt=now;
+      if(!kySave(state)||r.status!=='running')return;
+    }
+    kyLastAdvance=now;r.lastAlive=now;
     // 播放页在脚本没有主动结束的情况下消失（例如手动点了平台的结束按钮）：
     // 不要把队列卡在 playing，按平台已结束处理并回课时详情核验。
     if(['playing','attendance-wait'].includes(r.phase)&&page.kind!=='player'&&now-(r.lastMediaTick||r.changedAt||now)>15000){
@@ -1062,6 +1297,12 @@ function kyAdvance(){
         else r.issues.push({courseKey:r.courseKey,lessonId:r.lessonId,noCheck:true,message:kyT('noCheck')});
       }
       if(r.task==='scan'){kySave(state);kyNextCourse(state);return;}
+      // A checkmark may have appeared since a failed opening. A completed
+      // lesson leaves the retry list without inventing a per-video result.
+      for(const [key,x] of Object.entries(r.results||{})){
+        if(x.courseKey===r.courseKey&&x.status==='deferred'&&
+          page.lessons.some(l=>l.id===x.lessonId&&l.videoCompletion==='complete'))delete r.results[key];
+      }
       // A delayed checkmark can arrive while other lessons are playing.
       // Revisit only unfinished, readable units once, after the normal pass.
       r.issues=r.issues.filter(issue=>{
@@ -1069,7 +1310,7 @@ function kyAdvance(){
         const l=page.lessons.find(x=>x.id===issue.lessonId);
         if(l?.videoCompletion==='complete')return false;
         if(!r.secondPass||r.phase!=='course'||!l?.available||l.expired||l.videoCompletion!=='incomplete')return true;
-        const retry=Object.values(r.results||{}).some(x=>x.courseKey===r.courseKey&&x.lessonId===l.id&&x.status==='incomplete'&&!x.retried);
+        const retry=Object.values(r.results||{}).some(x=>x.courseKey===r.courseKey&&x.lessonId===l.id&&kyRetryable(x));
         if(!retry)return true;
         r.ignored=r.ignored.filter(id=>id!==l.id);
         return false;
@@ -1101,13 +1342,14 @@ function kyAdvance(){
         kyIssue(state,kyT('unknown'));return;
       }
       if(r.phase==='verify'){
+        r.saveReturnErrorAt=0;r.saveReturnAttempts=0;
         kyPending(r);r.phase='detail';kyLog(r,kyT('pending')+' · '+r.unitId);
         if(kyReview(state,false))return;
       }
       if(r.secondPass){
         for(const u of page.units){
           const x=r.results?.[kyResultKey(r,u.id)];
-          if(x?.status==='incomplete'&&u.percent===100)x.status='done';
+          if((x?.status==='incomplete'||x?.status==='deferred')&&u.percent===100){x.status='done';delete x.message;}
         }
       }
       const remaining=page.units.filter(u=>!r.results?.[kyResultKey(r,u.id)]);
@@ -1115,13 +1357,14 @@ function kyAdvance(){
       if(!unit&&r.secondPass){
         const retry=page.units.filter(u=>{
           const x=r.results?.[kyResultKey(r,u.id)];
-          return x?.status==='incomplete'&&!x.retried;
+          return kyRetryable(x);
         });
         unit=retry.length?chooseUnit(retry):null;
         if(unit){
           const x=r.results[kyResultKey(r,unit.id)];
-          x.retried=true;x.status='retrying';
-          kyLog(r,kyT('retryOnce')+' · '+unit.id);
+          const reason=x.status==='deferred'?'retryUnattended':'retryOnce';
+          x.retried=true;x.status='retrying';delete x.message;
+          kyLog(r,kyT(reason)+' · '+unit.id);
         }
       }
       if(!unit){
@@ -1132,9 +1375,12 @@ function kyAdvance(){
       r.repeats[unit.id]=(r.repeats[unit.id]||0)+1;if(r.repeats[unit.id]>64){kyIssue(state,'重复播放达到 64 次上限，平台仍未确认。');return;}
       if(r.unitId!==unit.id)r.noProgress=0;r.unitId=unit.id;r.before=unit;r.phase='opening';r.changedAt=now;
       kyResetAttendance(r);
-      kyLog(r,'打开视频单元：'+unit.title+'，进度 '+unit.percent+'%');kySave(state);clickVideoUnit(unit.id,r.lessonExpired);return;
+      kyLog(r,'打开视频单元：'+unit.title+'，进度 '+unit.percent+'%');
+      if(kySave(state)&&r.status==='running')kyDispatchOpen(r);
+      return;
     }
     if(page.kind==='player'){
+      kyAssertPlayer(r,page);
       // 保存点击后仍停在播放页时重试“结束”按钮；确认框已保持安装，通常一次就能过。
       if((r.phase==='verify'&&r.needsSaveRefresh)||r.phase==='blocked-save'){
         if((r.exitClickAttempts||0)>=3&&now-r.exitClickAt>15000)throw new Error(kyT('stuck'));
@@ -1151,13 +1397,18 @@ function kyAdvance(){
         kyLog(r,kyLoc(page.blockedReason)+' 正常结束后保留未完成状态，继续下一节。');kySave(state);saveAndExit();return;
       }
       if(r.phase==='opening'||(r.phase==='playing'&&globalThis.__kyQueueController?.token!==r.token)){
-        r.phase='playing';r.changedAt=now;r.actualRate=null;r.lastMediaTick=null;kyLog(r,'等待真实媒体；仅通过正常播放累计时长。');kySave(state);
-        installPlaybackController({token:r.token,unitId:r.unitId,rate:r.rate,replay:r.repeats[r.unitId]>1,startedAt:now});return;
+        r.phase='playing';r.changedAt=now;r.actualRate=null;r.lastMediaTick=null;kyLog(r,r.paused?kyT('mediaPaused'):'等待真实媒体；仅通过正常播放累计时长。');kySave(state);
+        installPlaybackController({token:r.token,unitId:r.unitId,rate:r.rate,paused:!!r.paused,replay:r.repeats[r.unitId]>1,startedAt:now});return;
+      }
+      if(r.phase==='playing'&&!r.paused&&globalThis.__kyQueueController?.syncPaused?.())return;
+      if(r.phase==='playing'&&r.paused){
+        if(now-(r.lastPersistedHeartbeat||0)>5000){r.lastPersistedHeartbeat=now;kySave(state);}
+        return;
       }
       const mediaLimit=kyGrace(120000,240000);
       if(r.phase==='playing'&&now-(r.lastMediaTick||r.changedAt)>mediaLimit){
         const played=Number.isFinite(r.mediaTime)&&r.mediaTime>=5;
-        r.phase='attendance-wait';r.mediaEnded=true;r.changedAt=now;
+        r.phase='attendance-wait';r.mediaEnded=false;r.changedAt=now;
         r.attendanceWaitStartedAt=now;r.attendanceLastProgressAt=now;
         r.attendanceWaitBudgetMs=0;
         if(!played)r.unitGaveUp=true;
@@ -1173,9 +1424,10 @@ function kyAdvance(){
 function kyStart(task='play'){
   const state=kyLoad();
   if(['running','stopping'].includes(state.run?.status)){
-    if(!state.run.waitingAt&&Date.now()-(state.run.lastAlive||0)>300000){state.run.status='error';kyLog(state.run,'检测到旧队列长时间无响应，已标记停止；可以重新开始。');kySave(state);}
-    else throw new Error('已有队列在运行，请先停止。');
+    kyObserve(state.run,300000);
+    throw new Error('已有队列在运行，请先停止。');
   }
+  if(state.run?.interrupted&&state.run.status==='error')throw new Error(kyT('checkWorker'));
   const prefs=kyPrefs(),page=readLmsPage();
   if(page.kind==='player')throw new Error('请先正常结束当前学习，再回课程首页或门户首页启动队列。');
   // 当前课程模式必须有课程页身份；全局模式可以从门户首页开始。
@@ -1184,13 +1436,21 @@ function kyStart(task='play'){
   if(key)assertCourseScope(key,{...prefs,currentCourseKey:key});
   const initialHome=prefs.mode==='global';kySelected=initialHome?null:key;
   const token=crypto.randomUUID();
-  state.run={token,status:'running',task,mode:prefs.mode,rate:parseRate(prefs.rate),skipExpired:true,currentCourseKey:key,courseKey:key,courseKeys:key?[key]:[],courseIndex:0,ignored:[],issues:[],logs:[],phase:initialHome?'home-initial':'course',changedAt:Date.now(),lastAlive:Date.now()};
+  state.run={token,startedAt:Date.now(),status:'running',task,mode:prefs.mode,rate:parseRate(prefs.rate),skipExpired:true,currentCourseKey:key,courseKey:key,courseKeys:key?[key]:[],courseIndex:0,ignored:[],issues:[],logs:[],phase:initialHome?'home-initial':'course',changedAt:Date.now(),lastAlive:Date.now()};
+  state.run.unattended=task==='play'&&prefs.unattended!==false;
   GM_setValue(KY_CONFIRM,task==='play'&&kyOptIn?token:'');if(task==='play')kyOptIn=false;
   kyResetAttendance(state.run);
-  kyLog(state.run,'正式模式，按所选范围运行。');kySave(state);
+  kyLog(state.run,'正式模式，按所选范围运行。');kySave(state,{starting:true});
   const url=(initialHome?KY_HOME:KY_COURSE)+'#kyq-worker='+token;
-  kyChild=GM_openInTab(url,{active:true,setParent:true});
+  kyChild=null;kyChildToken=token;
+  try{kyChild=GM_openInTab(url,{active:true,setParent:true});}
+  catch{kyTrace('open-failed',state.run);}
   if(!kyChild){state.run.status='error';kyLog(state.run,'油猴没有返回工作窗口句柄。');kySave(state);return;}
+  // Retain only the manager role across a reload. This never confers worker ownership.
+  if(task==='play'){
+    try{GM_saveTab({...kyTab,kyManagerToken:token});}catch{}
+    kySyncWake();
+  }
   kyChild.onclose=()=>{const s=kyLoad();if(s.run?.token===token&&['running','stopping'].includes(s.run.status)){s.run.status=s.run.status==='stopping'?'stopped':'error';kyLog(s.run,'工作窗口关闭；最后一次保存需以平台为准。');kySave(s);}};
 }
 function kyScan(){
@@ -1203,7 +1463,12 @@ function kyScan(){
 function kyStop(){
   const state=kyLoad(),r=state.run;if(!r||r.status!=='running')return;
   GM_setValue(KY_STOP,{token:r.token,at:Date.now()});
-  r.status='stopping';r.stopAt=Date.now();kyLog(r,'正在停止并尝试平台保存；未确认的进度不会标为完成。');kySave(state);
+  // The worker may already have acted on the request before this tab resumes.
+  const live=kyLoad();
+  if(live.run?.token!==r.token||!kyActive(live.run))return;
+  if(live.run.status==='running'){
+    kyApplyStop(live);kyLog(live.run,'正在停止并尝试平台保存；未确认的进度不会标为完成。');kySave(live);
+  }
   if(kyOwn(r))kyAdvance();
   setTimeout(()=>{const s=kyLoad();if(s.run?.token===r.token&&!s.run.waitingAt&&Date.now()-s.run.stopAt>=60000&&s.run.status==='stopping'){s.run.status='stopped';kyLog(s.run,'停止等待已超时，保存结果未确认。');kySave(s);kyChild?.close();}},60000);
 }
@@ -1212,7 +1477,7 @@ function kyStop(){
 function kyForceReset(){
   const state=kyLoad(),r=state.run;
   if(!r||!['running','stopping','error'].includes(r.status))return;
-  r.status='stopped';r.phase='reset';r.lastAlive=Date.now();
+  r.status='stopped';r.interrupted=false;r.phase='reset';r.lastAlive=Date.now();
   r.needsSaveRefresh=false;r.attendanceExitStarted=false;r.verifyErrorAt=0;
   kyLog(r,'已强制重置：不再尝试保存，平台已记录的进度不受影响；若工作窗口仍在，请手动关闭。');
   kySave(state);
@@ -1220,36 +1485,379 @@ function kyForceReset(){
   if(kyOwn(r))window.close();
   else{try{kyChild?.close();}catch(e){}kyChild=null;}
 }
-function kyParentWatchdog(){
-  const s=kyLoad(),r=s.run;if(!r||r.waitingAt||kyOwn(r)||!kyChild||kyChild.closed)return;
-  const limit=kyGrace(120000,240000);
-  if(r.status==='running'&&Date.now()-r.lastAlive>limit){r.status='error';kyLog(r,'工作窗口超过 '+Math.round(limit/1000)+' 秒无响应，已关闭；保存结果未确认。');kySave(s);kyChild.close();}
-  if(['error','stopped','complete','partial'].includes(r.status))kyChild.close();
+
+
+// Per-document guards. A URL (or a duplicated tab) cannot restore a missing owner.
+const KY_TRACE='kyungnam-queue-diagnostics';
+const KY_RECHECK_MS=15000;
+let kyChildToken=null,kyProbe=null,kyReloadAt=0,kyFirstAdvance=true,kyLastAdvance=0,kyTabNotice='';
+const kyActive=r=>!!r&&['running','stopping'].includes(r.status);
+const kyReturning=r=>!!r&&(r.needsSaveRefresh||r.phase==='verify'||r.phase==='stopping-save');
+function kySameDetail(r){
+  const u=new URL(location.href);
+  return !!r?.lessonId&&u.pathname.endsWith('/activity_form.acl')&&
+    u.searchParams.get('m')==='lecture_weeks'&&u.searchParams.get('n')===String(r.lessonId);
 }
-function kyBoot(){
-  kyInstallDialogGuard();
-  kyInstallAttendanceHook();
-  GM_getTab(info=>{
-    kyTab=info||{};kyTab.kyQueueId=kyTab.kyQueueId||crypto.randomUUID();GM_saveTab(kyTab);
-    const token=new URL(location.href).hash.match(/^#kyq-worker=([0-9a-f-]+)$/)?.[1],s=kyLoad();
-    if(token&&s.run?.token===token&&(!s.run.ownerId||s.run.ownerId===kyTab.kyQueueId)){kyTab.kyQueueToken=token;s.run.ownerId=kyTab.kyQueueId;GM_saveTab(kyTab);kySave(s);}
-    if(kyOwn(s.run)&&s.run.waitingAt){s.run.waitingAt=0;s.run.lastAlive=s.run.changedAt=Date.now();kySave(s);}
-    kySetLang(kyPrefs().lang);
-    kyMountPanel();GM_registerMenuCommand(kyT('menu.open'),()=>kyPanelOpen(true));
-    GM_addValueChangeListener('kyungnam-queue-settings',(_key,_old,prefs)=>{kySetLang(prefs?.lang);kyRender();});
-    GM_addValueChangeListener(KY_CONFIRM,()=>kyRender());
-    GM_addValueChangeListener(KY_STOP,()=>{if(kyOwn(kyLoad().run))kyAdvance();});
-    GM_addValueChangeListener(KY_STORE,()=>{const live=kyLoad().run;if(live?.task==='play'&&['running','stopping'].includes(live.status))kyOptIn=false;kyRender();if(kyLoad().run?.status==='stopping'&&kyOwn(kyLoad().run))kyAdvance();});
-    setInterval(kyAdvance,2000);setInterval(kyParentWatchdog,5000);kyAdvance();
+function kyPageName(){
+  const path=location.pathname;
+  if(path.endsWith('/online_learning_form.acl'))return 'player';
+  if(path.endsWith('/activity_form.acl'))return 'detail';
+  if(path.endsWith('/main_form.acl'))return 'home';
+  if(path.endsWith('/submain_form.acl'))return 'course';
+  return 'other';
+}
+// Never copy URLs, keys, dialog text, exception messages or the GM tab object.
+function kyTrace(event,r,media,dialog){
+  try{
+    if(!r||r.token!==kyLoad().run?.token)return;
+    const data=GM_getValue(KY_TRACE,{}),at=Date.now();
+    const rows=data?.startedAt===r.startedAt&&Array.isArray(data.rows)?data.rows:[];
+    const entry={at,event,page:kyPageName(),phase:r.phase,own:!!kyOwn(r),
+      ageMs:Math.max(0,at-(r.lastAlive||at)),refresh:!!r.needsSaveRefresh};
+    if(media)entry.media=media;
+    if(dialog)entry.dialog=dialog;
+    GM_setValue(KY_TRACE,{startedAt:r.startedAt,rows:[...rows.slice(-49),entry]});
+    kyRenderTrace();
+  }catch{} // Diagnostic storage is never a prerequisite for progress.
+}
+function kyTraceRows(r){
+  const data=GM_getValue(KY_TRACE,{});
+  return r&&data?.startedAt===r.startedAt&&Array.isArray(data.rows)?data.rows:[];
+}
+function kyRenderTrace(){
+  const box=kyShadow?.getElementById('ky-trace');
+  if(!box?.open)return;
+  box.querySelector('pre').textContent=kyTraceRows(kyLoad().run).slice().reverse().map(row=>{
+    const {at,event,page,phase,own,ageMs,refresh,media}=row;
+    return [new Date(at).toLocaleTimeString(kyLangTag()),event,page,phase,'own='+own,
+      'age='+ageMs+'ms','refresh='+refresh,media||row.dialog?JSON.stringify(media||row.dialog):''].join(' ');
+  }).join('\n');
+}
+function kyRenderSafe(){
+  try{kyRender();}catch{
+    kyRender=()=>{};
+    kyTrace('render-failed',kyLoad().run);
+    kyFallbackNotice('initFailed');
+  }
+}
+function kyFallbackNotice(reason,id='ky-boot-warning'){
+  try{
+    const host=document.documentElement;
+    if(!host||document.getElementById(id))return;
+    const node=document.createElement('div');node.id=id;
+    node.setAttribute('role','alert');node.textContent=kyT(reason);
+    node.style.cssText='position:fixed;bottom:65px;right:16px;z-index:2147483647;background:#442e14;color:#fff;padding:10px;max-width:340px';
+    host.append(node);return node;
+  }catch{}
+}
+let kyTabWarning;
+function kyWarnTab(){
+  if(kyTabNotice&&kyActive(kyLoad().run)&&!kyTabWarning)kyTabWarning=kyFallbackNotice(kyTabNotice,'ky-tab-warning');
+}
+function kyClearTabWarning(){
+  kyTabNotice='';
+  kyTabWarning?.remove();kyTabWarning=null;
+}
+function kyPreviousWorker(r){
+  if(!kyTab.kyQueueToken||kyOwn(r))return false;
+  globalThis.__kyQueueController?.stop();
+  return true;
+}
+// Parent watchdog and other observers use the same two-step check. A sleeping
+// worker gets a chance to run even when the manager's timers resume first.
+function kyObserve(r,limit){
+  if(!kyActive(r)||kyOwn(r)||r.waitingAt||Date.now()-r.lastAlive<=limit)return;
+  const now=Date.now();
+  const unchanged=x=>x?.token===r.token&&x.ownerId===r.ownerId&&x.status===r.status&&
+    x.phase===r.phase&&x.lastAlive===r.lastAlive&&x.needsSaveRefresh===r.needsSaveRefresh&&!x.waitingAt;
+  if(!unchanged(kyProbe)){
+    kyProbe={token:r.token,ownerId:r.ownerId,status:r.status,phase:r.phase,
+      lastAlive:r.lastAlive,needsSaveRefresh:r.needsSaveRefresh,at:now};
+    kyTrace('heartbeat-late',r);return;
+  }
+  if(now-kyProbe.at<KY_RECHECK_MS)return;
+  const s=kyLoad(),live=s.run;
+  if(!unchanged(live)||kyOwn(live)||Date.now()-live.lastAlive<=limit)return;
+  kyProbe=null;
+  const returning=kyReturning(live);
+  live.status='error';live.interrupted=true;
+  if(returning&&live.unitId&&live.courseKey&&live.lessonId)kyPending(live,false);
+  kyLog(live,kyT('noHeartbeat',{phase:live.phase}));
+  // Recheck the original snapshot at the write boundary as well. A worker
+  // may have refreshed while we were formatting the interrupted result.
+  if(kySave(s,{guard:unchanged}))kyTrace('heartbeat-timeout',live);
+}
+function kyParentWatchdog(){
+  const r=kyLoad().run;
+  kySyncWake(r);
+  if(!r||r.token!==kyChildToken||!kyChild||kyChild.closed||kyOwn(r))return;
+  kyObserve(r,kyGrace(120000,240000));
+  if(!r.interrupted&&['error','stopped','complete','partial'].includes(r.status))kyChild.close();
+}
+function kySetupUI(){
+  const optional=(name,fn)=>{
+    try{fn();}catch{
+      kyTrace(name+'-failed',kyLoad().run);
+      if(name==='panel'){kyRender=()=>{};kyFallbackNotice('initFailed');}
+    }
+  };
+  optional('wake',kyInstallWake);
+  optional('panel',()=>{kyMountPanel();kyTrace('panel-ready',kyLoad().run);});
+  optional('menu',()=>GM_registerMenuCommand(kyT('menu.open'),()=>kyPanelOpen(true)));
+  const listen=(key,fn)=>optional('listener',()=>GM_addValueChangeListener(key,fn));
+  listen('kyungnam-queue-settings',(_key,_old,prefs)=>{kySetLang(prefs?.lang);kySyncWake();kyRenderSafe();});
+  listen(KY_CONFIRM,()=>kyRenderSafe());
+  listen(KY_TRACE,()=>{try{kyRenderTrace();}catch{}});
+  listen(KY_STOP,()=>{if(kyOwn(kyLoad().run))kyAdvance();});
+  listen(KY_STORE,()=>{
+    const live=kyLoad().run;
+    if(!kyActive(live))kyClearTabWarning();
+    if(live?.task==='play'&&kyActive(live))kyOptIn=false;
+    kyPreviousWorker(live);kySyncWake(live);kyRenderSafe();
+    if(live?.status==='stopping'&&kyOwn(live))kyAdvance();
   });
 }
+// Re-read transiently empty tab metadata after navigation. A DOM match only
+// permits another read. It never supplies an owner or extends the heartbeat.
+const KY_TAB_DELAYS=[1500,1500,3000,6000,12000,24000,30000];
+let kyPageAway=false;
+function kyExpectedArrival(r){
+  if(!kyActive(r)||!r.ownerId||!r.token)return false;
+  const page=kyPageName();
+  if(kyReturning(r))return ['home','course','detail','player'].includes(page);
+  if(page==='home')return ['home-initial','home-next','course'].includes(r.phase);
+  if(page==='course')return ['course','confirm-lesson','blocked-save','playing','attendance-wait'].includes(r.phase);
+  if(page==='detail')return kySameDetail(r)&&['detail','opening','playing','attendance-wait','blocked-save'].includes(r.phase);
+  return page==='player'&&r.task==='play'&&['opening','playing','attendance-wait','blocked-save'].includes(r.phase);
+}
+function kyBoot(){
+  if(globalThis.__kyQueueBooted)return;
+  globalThis.__kyQueueBooted=true;
+  kySetLang(kyPrefs().lang);
+  try{kyInstallDialogGuard();}catch{kyTrace('dialog-init-failed',kyLoad().run);}
+  try{kyInstallAttendanceHook();}catch{kyTrace('hook-init-failed',kyLoad().run);}
+  const token=new URL(location.href).hash.match(/^#kyq-worker=([0-9a-f-]+)$/)?.[1];
+  const arrival=kyLoad().run;
+  const expected=kyExpectedArrival(arrival);
+  const sameTarget=r=>kyActive(r)&&['token','ownerId','phase','courseKey','lessonId','unitId','changedAt'].every(k=>r[k]===arrival[k]);
+  let initialized=false,accepted=false,attempt=0,epoch=0,retryTimer;
+  const setup=()=>{
+    if(initialized)return;
+    initialized=true;
+    setInterval(()=>{if(!kyPageAway&&accepted)kyAdvance();},2000);
+    setInterval(()=>{if(!kyPageAway)kyParentWatchdog();},5000);
+    kySetupUI();
+  };
+  function finish(){
+    accepted=true;
+    clearTimeout(retryTimer);
+    kyClearTabWarning();
+    setup();kySyncWake();kyRenderSafe();
+  }
+  function retry(reason,r,failed=false){
+    const delay=KY_TAB_DELAYS[attempt-1];
+    // A non-responsive extension is different from a successful, empty read.
+    const again=delay!=null&&(!failed||attempt<3);
+    kyTabNotice=again?'tabRetry':kyPageName()==='player'?'tabPlayerMissing':failed?'tabInitFailed':'tabUnknown';
+    kyTrace(reason,r,null,{attempt,retryMs:again?delay:0});
+    setup();kyRenderSafe();
+    if(!again){kyWarnTab();return;}
+    const generation=epoch;
+    clearTimeout(retryTimer);
+    retryTimer=setTimeout(()=>{if(epoch===generation)readTab();},delay);
+  }
+  function bind(info){
+    const r=kyLoad().run;
+    const tab={...(info||{})};
+    // A manager may reload while its worker moves on to another phase.
+    if(tab.kyManagerToken&&tab.kyManagerToken===r?.token){
+      kyTab={kyManagerToken:tab.kyManagerToken};
+      kyTrace('tab-manager',r);finish();return;
+    }
+    if(expected&&!sameTarget(r)){finish();return;}
+    // Only a newly launched work tab can create an identity. The hash is
+    // not a fallback when a previously assigned identity is unavailable.
+    const initial=!!token&&token===arrival?.token&&token===r?.token&&!arrival.ownerId&&
+      !r.ownerId&&kyActive(r)&&!tab.kyManagerToken&&!tab.kyQueueToken;
+    if(initial){
+      tab.kyQueueId=tab.kyQueueId||crypto.randomUUID();
+      tab.kyQueueToken=token;
+      try{GM_saveTab(tab);}catch{
+        kyTabNotice='tabInitFailed';kyTrace('tab-save-failed',r);setup();kyRenderSafe();kyWarnTab();return;
+      }
+      const fresh=kyLoad();
+      const unclaimed=x=>kyActive(x)&&x.token===token&&!x.ownerId;
+      if(!unclaimed(fresh.run)){finish();return;}
+      fresh.run.ownerId=tab.kyQueueId;fresh.run.lastAlive=Date.now();
+      if(!kySave(fresh,{guard:unclaimed})){finish();return;}
+    }
+    const live=kyLoad().run;
+    if(expected&&!sameTarget(live)){finish();return;}
+    const matches=!tab.kyManagerToken&&!!live?.token&&!!live.ownerId&&tab.kyQueueToken===live.token&&tab.kyQueueId===live.ownerId;
+    if(matches)kyTab=tab;
+    kyTrace('tab-callback',live);
+    if(!matches){
+      const foreign=tab.kyManagerToken||(tab.kyQueueToken&&tab.kyQueueToken!==live?.token)||
+        (tab.kyQueueId&&tab.kyQueueId!==live?.ownerId);
+      if(expected&&!foreign){retry('tab-missing',live);return;}
+      if(expected)kyTrace('tab-mismatch',live);
+      finish();return;
+    }
+    if(attempt>1)kyTrace('tab-recovered',live,null,{attempt});
+    if(live.waitingAt){
+      const current=kyLoad();
+      if(kyOwn(current.run)&&kyActive(current.run)){
+        current.run.waitingAt=0;current.run.lastAlive=current.run.changedAt=Date.now();kySave(current);
+      }
+    }
+    finish();kyAdvance();
+  }
+  function readTab(){
+    if(accepted||kyPageAway||attempt>KY_TAB_DELAYS.length)return;
+    if(expected&&attempt&&!sameTarget(kyLoad().run)){finish();return;}
+    const turn=++attempt,generation=epoch;
+    let called=false,timedOut=false;
+    const stale=()=>accepted||kyPageAway||generation!==epoch;
+    const fail=reason=>{
+      if(!stale()&&turn===attempt)retry(reason,kyLoad().run,true);
+    };
+    try{
+      GM_getTab(info=>{
+        if(called||stale())return;
+        called=true;
+        // A timed-out callback may still prove ownership, but an old empty
+        // reply must not schedule a second set of retries.
+        if(timedOut||turn!==attempt){
+          const provenWorker=expected&&info?.kyQueueToken===arrival.token&&info.kyQueueId===arrival.ownerId;
+          const manager=!!info?.kyManagerToken&&info.kyManagerToken===arrival?.token;
+          const launching=!!token&&token===arrival?.token&&!arrival.ownerId;
+          if(!provenWorker&&!manager&&!launching)return;
+        }
+        try{bind(info);}catch{fail('tab-init-failed');}
+      });
+    }catch{called=true;fail('tab-read-failed');}
+    if(!called)setTimeout(()=>{
+      if(!called){timedOut=true;fail('tab-callback-timeout');}
+    },5000);
+  }
+  // A cached document can wake after its old callbacks have already expired.
+  window.addEventListener?.('pagehide',()=>{kyPageAway=true;epoch++;clearTimeout(retryTimer);});
+  window.addEventListener?.('pageshow',event=>{
+    if(!event.persisted)return;
+    kyPageAway=false;
+    kyTrace('pageshow',kyLoad().run);
+    if(!accepted){attempt=0;readTab();return;}
+    kyAdvance();
+  });
+  readTab();
+}
+
+
+// A screen wake lock belongs to this document. Never store the sentinel in GM
+// or treat a different tab's visible/held status as proof for the current tab.
+let kyWakeStatus='idle';
+const {install:kyInstallWake,sync:kySyncWake}=(()=>{
+  let installed=false,away=false,token=null,held=null,pending=null;
+  let retryAt=0,failures=0,heldAt=0;
+  function display(status){
+    if(kyWakeStatus===status)return;
+    kyWakeStatus=status;
+    if(['held','denied','released','unavailable'].includes(status)){
+      try{kyTrace('wake-'+status,kyLoad().run);}catch{}
+    }
+    kyRenderSafe();
+  }
+  function release(lock){
+    if(!lock||lock.released)return;
+    try{Promise.resolve(lock.release()).catch(()=>{});}catch{}
+  }
+  function clear(status){
+    const old=held;
+    token=held=pending=null;retryAt=failures=heldAt=0;
+    release(old);
+    if(status)display(status);
+  }
+  function inactive(r){
+    if(kyPrefs()?.wakeLock===false)return 'off';
+    if(!r?.token||!kyActive(r)||r.interrupted||r.task!=='play')return 'idle';
+    if(!kyOwn(r)&&kyChildToken!==r.token&&kyTab.kyManagerToken!==r.token)return 'idle';
+    if(away||globalThis.document?.visibilityState!=='visible')return 'hidden';
+    return null;
+  }
+  function defer(reason){
+    // The existing five-second watchdog checks retryAt. Avoid prompt loops if
+    // the OS is saving power or a site policy denies this API.
+    retryAt=Date.now()+Math.min(300000,(reason==='released'?5000:60000)*2**Math.min(failures++,6));
+    display(reason);
+  }
+  function lost(lock){
+    if(held!==lock)return;
+    held=null;
+    if(Date.now()-heldAt>=30000)failures=0;
+    defer('released');
+    sync();
+  }
+  async function acquire(api,request){
+    let lock;
+    try{
+      lock=await api.request('screen');
+      // The permission response can arrive after stop, pagehide or a new run.
+      if(pending!==request){release(lock);return;}
+      const r=kyLoad().run,reason=inactive(r);
+      if(reason||r.token!==token){
+        release(lock);clear(reason||'idle');return;
+      }
+      if(!lock||typeof lock.release!=='function')throw Error();
+      pending=null;
+      if(lock.released){defer('released');return;}
+      held=lock;heldAt=Date.now();
+      lock.addEventListener('release',()=>lost(lock),{once:true});
+      display('held');
+    }catch{
+      if(pending!==request&&held!==lock){release(lock);return;}
+      held=pending=null;
+      release(lock);defer('denied');
+    }
+  }
+  function sync(run){
+    if(!installed)return;
+    try{
+      const r=run===undefined?kyLoad().run:run;
+      const reason=inactive(r);
+      if(reason){clear(reason);return;}
+      if(token!==r.token){clear();token=r.token;}
+      if(held){if(held.released)lost(held);return;}
+      if(pending){
+        if(Date.now()-pending.at>15000){pending=null;defer('denied');}
+        return;
+      }
+      if(Date.now()<retryAt)return;
+      const api=globalThis.navigator?.wakeLock??(typeof unsafeWindow!=='undefined'?unsafeWindow.navigator?.wakeLock:null);
+      if(typeof api?.request!=='function'){display('unavailable');return;}
+      const request={at:Date.now()};
+      pending=request;
+      display('requesting');
+      void acquire(api,request);
+    }catch{clear('unavailable');}
+  }
+  function install(){
+    if(installed)return;
+    installed=true;
+    globalThis.document?.addEventListener?.('visibilitychange',()=>sync());
+    window.addEventListener?.('pagehide',()=>{away=true;clear('hidden');});
+    window.addEventListener?.('pageshow',()=>{away=false;sync();});
+    sync();
+  }
+  return {install,sync};
+})();
 
 
 // A result belongs to one course, lesson and video, even when titles repeat.
 const kyResultKey=(r,id=r.unitId)=>JSON.stringify([r.courseKey,r.lessonId,id]);
-function kyPending(r){
+function kyPending(r,verifiedPage=true){
   r.results??={};
   const key=kyResultKey(r);
+  if(verifiedPage&&(!r.results[key]||r.results[key].status==='retrying'))kyTrace('pending',r);
   if(r.results[key]?.status==='retrying')r.results[key].status='pending';
   r.results[key]??={courseKey:r.courseKey,lessonId:r.lessonId,unitId:r.unitId,title:r.before?.title,status:'pending'};
 }
@@ -1277,63 +1885,307 @@ function kyReview(state,finishCourse){
   })();
   return true;
 }
+
+
 const KY_CONFIRM='kyungnam-round-confirm';
 const kyEnabled=r=>!!r&&r.status==='running'&&GM_getValue(KY_CONFIRM,'')===r.token;
 let kyOptIn=false;
 const kySensitive=/로그인|인증|비밀번호|기기|브라우저|보안|권한|결제|삭제|제출|탈퇴|초기화|계정|다른 장치|로그아웃|접속|login|sign.?in|sign.?out|auth|verif|device|password|permission|delete|reset|payment|submit|captcha|account|security|otp|登录|退出登录|验证|密码|删除|安全|授权|设备|提交|支付|账号|重置/i;
+function kyDialogBackground(){
+  return kyHidden()||globalThis.document?.hasFocus?.()===false;
+}
+function kyDialogKind(text,exiting){
+  if(/다른\s*(?:기기|장치|브라우저)|(?:other|another) (?:device|browser)|其他(?:设备|浏览器)/i.test(text))return 'device';
+  if(/^출석인정기간이 지나 출석시간으로 인정되지 않습니다\. 그래도 학습 하겠습니까\?$/.test(text))return 'expired';
+  if(kySensitive.test(text)||/(https?:|www\.)/i.test(text))return 'sensitive';
+  const routine=exiting
+    ? /^(?:end this (?:video|lesson)|结束(?:本节)?(?:视频|学习)|(?:학습|수강)을 종료하시겠습니까)[?？]$/i
+    : /^(?:play this (?:video|lesson)|播放(?:本节)?视频|(?:학습|수강)을 시작하시겠습니까)[?？]$/i;
+  return routine.test(text)?'routine':'unknown';
+}
+function kyRetryOpen(automatic=false){
+  const s=kyLoad(),r=s.run;
+  if(!r?.openPrompt||r.phase!=='opening'||!kyOwn(r)||!r.ownerId||r.status!=='running'||
+    r.waitingAt||kyStopRequested(r)||!kySameDetail(r))return false;
+  const held=r.openPrompt;
+  if(automatic){
+    const deviceDue=held.kind==='device'&&held.retryAt&&Date.now()>=held.retryAt&&
+      (r.deviceRetries||0)<KY_DEVICE_DELAYS.length;
+    const justAuthorized=held.kind==='routine'&&held.deferAt&&kyEnabled(r);
+    if(!kyUnattended(r)||(!deviceDue&&!justAuthorized))return false;
+  }else if(kyDialogBackground())return false;
+  const unit=kyOpeningUnit(r);
+  if(!unit||!Number.isFinite(unit.percent)||unit.percent<0||unit.percent>=100)return false;
+  const guard=kyOpeningGuard(r);
+  delete r.openPrompt;
+  r.manualOpen=!automatic;
+  if(automatic&&held.kind==='device')r.deviceRetries=(r.deviceRetries||0)+1;
+  r.before=unit;r.changedAt=r.lastAlive=Date.now();
+  kyLog(r,kyT(automatic?'retryAutomatic':'retryOpen')+' · '+unit.title);
+  if(!kySave(s,{guard})||r.status!=='running')return false;
+  kyTrace(automatic?'opening-auto-retry':'dialog-retry',r);
+  try{kyDispatchOpen(r);return true;}
+  catch{
+    const current=kyLoad(),live=current.run;
+    if(kyOpeningGuard(r)(live)){
+      live.openPrompt=held;kyLog(live,kyT('retryChanged'));kySave(current);
+    }
+    return false;
+  }
+}
 function kyInstallDialogGuard(){
   if(globalThis.__kyDialogGuard)return;
   const original=unsafeWindow.confirm;
   const guard=function(message){
     const state=kyLoad(),r=state.run;
     const manual=()=>original.call(unsafeWindow,message);
-    if(!kyOwn(r)||!r.ownerId||Date.now()-r.lastAlive>300000||!['running','stopping'].includes(r.status))return manual();
+    if(!kyOwn(r)||!r.ownerId||Date.now()-r.lastAlive>300000||!kyActive(r))return manual();
     let page;
     try{page=readLmsPage();}catch{return manual();}
-    if(page.courseKey!==r.courseKey)return manual();
+    // While waiting, unassociated site prompts (for example from another
+    // button) must not be interpreted as answers for the queued unit.
+    if(page.courseKey!==r.courseKey||r.openPrompt||(page.kind==='player'&&kyWrongVideo(page,r)))return manual();
     const text=normalizeConfirm(message);
     const exiting=page.kind==='player'&&['verify','blocked-save','stopping-save'].includes(r.phase);
     const opening=page.kind==='detail'&&page.lessonId===r.lessonId&&r.phase==='opening';
-    const known=kyConfirmPolicies.some(p=>p.until>=Date.now()&&p.match(text));
-    const safe=(opening||exiting)&&Date.now()-(exiting?r.exitClickAt:r.changedAt)<30000&&text.length>0&&text.length<300&&!kySensitive.test(text)&&!/(https?:|www\.)/i.test(text);
-    const routine=exiting
-      ? /^(?:end this (?:video|lesson)|结束(?:本节)?(?:视频|学习)|(?:학습|수강)을 종료하시겠습니까)[?？]$/i.test(text)
-      : /^(?:play this (?:video|lesson)|播放(?:本节)?视频|(?:학습|수강)을 시작하시겠습니까)[?？]$/i.test(text);
-    if(safe&&(known||(kyEnabled(r)&&routine&&!kyStopRequested(r)))){
-      kyLog(r,kyT('accepted')+' · '+r.phase);kySave(state);return true;
-    }
-    r.waitingAt=Date.now();kyLog(r,kyT('manual')+' · '+r.phase);kySave(state);
-    let answer=false;
-    try{answer=manual();return answer;}
-    finally{
-      const s=kyLoad(),live=s.run;
-      if(kyOwn(live)&&live.token===r.token&&['running','stopping'].includes(live.status)){
-        const now=Date.now(),elapsed=now-r.waitingAt;
-        live.waitingAt=0;live.lastAlive=now;live.changedAt=now;
-        for(const k of ['stopAt','attendanceWaitStartedAt','attendanceLastProgressAt','lastMediaTick','courseClickAt'])if(live[k])live[k]+=Math.min(elapsed,Math.max(0,now-live[k]));
-        if(exiting)live.exitClickAt=now;
-        if(!answer||/다른 기기|other device|其他设备/i.test(text)){live.status='error';kyLog(live,kyT('cancelled'));globalThis.__kyQueueController?.stop();}
-        else kyLog(live,kyT('resume'));
-        kySave(s);
+    const kind=kyDialogKind(text,exiting),optIn=kyEnabled(r);
+    const info={kind,optIn,background:kyDialogBackground()};
+    const trace=(event,run)=>kyTrace('dialog-'+event,run,null,info);
+    if(opening&&kind==='expired'&&r.skipExpired&&r.status==='running'&&!kyStopRequested(r)){
+      trace('expired-skip',r);
+      if(!r.ignored.includes(r.lessonId)){
+        r.ignored.push(r.lessonId);
+        r.issues.push({courseKey:r.courseKey,lessonId:r.lessonId,expired:true,message:'已过期，按设置跳过'});
       }
+      delete r.openPrompt;
+      kyLog(r,kyT('expiredPrompt'));kyNavigate(state,KY_COURSE,'course');return false;
     }
+    const known=kyConfirmPolicies.some(p=>p.until>=Date.now()&&p.match(text));
+    const safe=(opening||exiting)&&Date.now()-(exiting?r.exitClickAt:r.changedAt)<30000&&
+      text.length>0&&text.length<300&&kind!=='sensitive'&&kind!=='device';
+    if(safe&&(known||(optIn&&kind==='routine'&&!kyStopRequested(r)))){
+      trace('auto',r);kyLog(r,kyT('accepted')+' · '+r.phase);return kySave(state);
+    }
+    // Return a negative answer to the original site call while a nonmodal
+    // reminder is scheduled. A retry always starts a new normal opening.
+    if(opening&&kyScheduleOpening(state,kind,text,info))return false;
+    r.waitingAt=Date.now();
+    kyLog(r,kyT('manual')+' · '+kyT('prompt.'+kind)+' · '+r.phase);
+    if(!kySave(state))return false;
+    trace('manual',r);
+    let answer=false,failed=false;
+    try{answer=manual()===true;}catch{failed=true;}
+    const s=kyLoad(),live=s.run;
+    // Stop/reset in the manager takes priority over a late answer.
+    if(!kyOwn(live)||live.token!==r.token||!kyActive(live)||live.phase!==r.phase||
+      live.unitId!==r.unitId||live.lessonId!==r.lessonId||live.courseKey!==r.courseKey)return false;
+    const now=Date.now(),elapsed=Math.max(0,now-r.waitingAt);
+    live.waitingAt=0;live.lastAlive=now;live.changedAt=now;
+    for(const k of ['stopAt','attendanceWaitStartedAt','attendanceLastProgressAt','lastMediaTick','courseClickAt'])
+      if(live[k])live[k]+=Math.min(elapsed,Math.max(0,now-live[k]));
+    if(exiting)live.exitClickAt=now;
+    info.elapsedMs=elapsed;
+    info.background=info.background||kyDialogBackground();
+    if(opening&&(live.status!=='running'||kyStopRequested(live))){
+      trace('stopped',live);kySave(s);return false;
+    }
+    if(answer){
+      // A genuine affirmative answer to a device prompt is a user decision.
+      // Let the site process it. Never manufacture a positive answer here.
+      trace('accepted',live);delete live.openPrompt;kyLog(live,kyT('resume')+' · '+kyT('prompt.'+kind));
+    }else if(opening&&(info.background||failed)){
+      // Browsers can suppress background confirm() and return false. Never
+      // infer consent, retry automatically, or discard the rest of the run.
+      trace(failed?'failed':'unanswered',live);
+      live.openPrompt={at:now,kind};
+      kyLog(live,kyT('prompt.'+kind)+' · '+kyT('promptPending'));
+    }else{
+      trace(failed?'failed':'negative',live);
+      live.status=opening?'stopped':'error';
+      kyLog(live,kyT('prompt.'+kind)+' · '+kyT('notConfirmed'));
+      globalThis.__kyQueueController?.stop();
+    }
+    return kySave(s)&&answer&&(!opening||live.status==='running');
   };
   globalThis.__kyDialogGuard={original,guard};
   unsafeWindow.confirm=guard;
 }
 
 
+// Only new playback runs opt into this policy. Old runs keep their original behavior.
+const KY_DEVICE_DELAYS=[60000,180000,300000];
+const KY_OPEN_GRACE=30000;
+const kyUnattended=r=>r?.unattended===true&&r.task==='play'&&r.status==='running';
+const kyRetryable=x=>!!x&&!x.retried&&(x.status==='incomplete'||x.status==='deferred');
+function kyOpeningGuard(r){
+  const {token,ownerId,courseKey,lessonId,unitId,changedAt,openPrompt}=r;
+  return live=>!!ownerId&&kyOwn(live)&&live.token===token&&live.ownerId===ownerId&&
+    live.status==='running'&&live.phase==='opening'&&!live.waitingAt&&!kyStopRequested(live)&&
+    live.courseKey===courseKey&&live.lessonId===lessonId&&live.unitId===unitId&&
+    live.changedAt===changedAt&&live.openPrompt?.at===openPrompt?.at&&
+    live.openPrompt?.kind===openPrompt?.kind;
+}
+function kyOpeningUnit(r){
+  if(!kySameDetail(r)||r.lessonExpired)return null;
+  try{
+    const page=readLmsPage();
+    assertCourseScope(page.courseKey,r);
+    if(page.kind!=='detail'||page.courseKey!==r.courseKey||page.lessonId!==r.lessonId)return null;
+    const matches=page.units.filter(u=>u.id===r.unitId);
+    return matches.length===1?matches[0]:null;
+  }catch{return null;}
+}
+// A notification of a competing session is never permission to disconnect it.
+// Recognize only the exact message. Combined security or unknown prompts remain manual.
+function kyScheduleOpening(s,kind,text,info){
+  const r=s.run;
+  if(!kyUnattended(r)||r.manualOpen||!kySameDetail(r)||kyStopRequested(r)||r.waitingAt)return false;
+  const device=kind==='device'&&/^다른 기기나 브라우저에서 강의를 시청 중입니다\. 연결을 해제하고 시청\s*하시겠습니까\?$/.test(text);
+  const routine=kind==='routine'&&!info.optIn;
+  if(!device&&!routine)return false;
+  const guard=kyOpeningGuard(r),now=Date.now();
+  const delay=device?KY_DEVICE_DELAYS[r.deviceRetries||0]:null;
+  const prompt={kind,at:now};
+  if(delay)prompt.retryAt=now+delay;
+  if(routine)prompt.deferAt=now+KY_OPEN_GRACE;
+  r.openPrompt=prompt;r.lastAlive=now;
+  kyLog(r,kyT(routine?'deferPrompt':delay?'deviceRetry':'deviceHold'));
+  if(kySave(s,{guard}))kyTrace(routine?'opening-grace':delay?'device-wait':'device-hold',r,null,info);
+  return true;
+}
+function kyHoldOpening(s){
+  const r=s.run,guard=kyOpeningGuard(r);
+  r.openPrompt={at:Date.now(),kind:r.openPrompt?.kind||'unknown'};
+  r.lastAlive=Date.now();
+  kyLog(r,kyT('retryChanged'));kySave(s,{guard});
+}
+function kyDeferOpen(s,reason,reload=false){
+  const r=s.run;
+  if(!kyUnattended(r)||r.phase!=='opening'||!kyOwn(r)||kyStopRequested(r)||r.waitingAt)return;
+  const guard=kyOpeningGuard(r),unit=kyOpeningUnit(r);
+  if(!unit||!Number.isFinite(unit.percent)||unit.percent<0||unit.percent>100){
+    kyHoldOpening(s);return;
+  }
+  const key=kyResultKey(r),prior=r.results?.[key];
+  if(prior&&prior.status!=='retrying'){kyHoldOpening(s);return;}
+  const final=!!(r.secondPass||prior?.retried);
+  const status=unit.percent===100?'done':final?'skipped':'deferred';
+  const message=kyT(status==='done'?'done':final?'openSkipped':reason);
+  r.results??={};
+  r.results[key]={courseKey:r.courseKey,lessonId:r.lessonId,unitId:r.unitId,title:unit.title,
+    status,retried:final,...(status==='done'?{}:{message})};
+  delete r.openPrompt;
+  r.phase='detail';r.changedAt=r.lastAlive=Date.now();
+  kyLog(r,message+' · '+(unit.title||unit.id));
+  if(!kySave(s,{guard})||r.status!=='running')return;
+  kyTrace('opening-'+status,r);
+  // A timed-out navigation can still deliver a late callback to the old
+  // document. Discard it before choosing any other unit.
+  if(reload){kyReloadAt=Date.now();location.reload();}
+}
+function kyDispatchOpen(r){
+  const guard=kyOpeningGuard(r);
+  if(!guard(kyLoad().run))return;
+  // Refresh only the existing worker's tab metadata before the document
+  // changes. Never derive a missing worker identity from shared run data.
+  try{GM_saveTab({...kyTab});}catch{kyTrace('tab-refresh-failed',r);}
+  if(!guard(kyLoad().run))return;
+  try{clickVideoUnit(r.unitId,r.lessonExpired);}
+  catch(error){
+    const current=kyLoad();
+    if(!guard(current.run))return;
+    if(!kyUnattended(current.run))throw error;
+    kyDeferOpen(current,'deferTimeout');
+  }
+}
+function kyScheduledOpening(s,now){
+  const r=s.run,p=r.openPrompt;
+  if(!kyUnattended(r)||!p)return false;
+  const due=p.kind==='device'&&p.retryAt&&now>=p.retryAt;
+  const ordinary=p.kind==='routine'&&p.deferAt;
+  if(due||(ordinary&&kyEnabled(r))){
+    if(!kyRetryOpen(true)){
+      if(kyOpeningUnit(r)?.percent===100)kyDeferOpen(s,'deferTimeout');
+      else kyHoldOpening(s);
+    }
+    return true;
+  }
+  if(ordinary&&now>=p.deferAt){kyDeferOpen(s,'deferPrompt');return true;}
+  return false;
+}
+function kyFinishDeferred(r,courseKey){
+  for(const x of Object.values(r.results||{})){
+    if(x.status==='deferred'&&(!courseKey||x.courseKey===courseKey)){
+      x.status='skipped';x.message=kyT('openNotRetried');
+    }
+  }
+}
+
+
 const kyWords={
+  tabRetry:['正在重新确认工作页身份，请保留原标签页。','Rechecking the worker tab. Keep the original tab open.','작업 탭을 다시 확인하고 있습니다. 기존 탭을 열어 두세요.'],
+  tabPlayerMissing:['尚未确认播放页身份。视频可能仍在播放，请勿重复开课。如未恢复，请在原播放器使用「출석(종료)」正常退出并核对进度。','The player tab is unverified. The video may still be playing. Avoid opening it twice. If the queue does not recover, use 출석(종료) in the original player and check progress.','재생 탭을 확인하지 못했습니다. 영상이 재생 중일 수 있으니 중복으로 열지 마세요. 복구되지 않으면 원래 창에서 출석(종료)을 누르고 진도를 확인하세요.'],
+  wrongVideo:['播放器的课时或视频编号与队列不符，已停止操作。请核对工作页。','The lesson or video ID differs from the queue. Check the worker tab before restarting.','재생 중인 차시 또는 영상 번호가 대기열과 달라 중지했습니다. 작업 탭을 확인하세요.'],
+  traceTitle:['运行诊断（最近 50 条）','Run diagnostics (last 50 events)','실행 진단 (최근 50개)'],
+  returned:['已返回课时详情，正在刷新。','Back on the lesson page. Refreshing.','차시 상세 페이지로 돌아와 새로고침 중입니다.'],
+  checkingReturn:['详情已刷新，正在核对视频。','Lesson refreshed. Checking the video.','새로고침이 끝나 영상을 확인하고 있습니다.'],
+  noHeartbeat:['工作页心跳中断，阶段 {phase}，保存结果未确认。请核对平台进度，关闭旧工作页后强制重置。','No worker heartbeat during {phase}. Save unconfirmed. Check progress, close the old worker and use Force reset.','작업 창 응답 없음 ({phase}). 저장 여부를 확인하지 못했습니다. 진도를 확인하고 기존 작업 창을 닫은 후 강제 초기화하세요.'],
+  tabUnknown:['当前页无法确认工作页身份，未接管队列。若这是原工作页，请刷新此页重试。','This tab could not verify its worker identity. If this is the original worker, refresh it to retry.','이 탭의 작업 창 정보를 확인할 수 없습니다. 기존 작업 창이라면 새로고침하세요.'],
+  tabInitFailed:['油猴标签页信息读取或保存失败。请刷新原工作页重试。','Could not read or save tab information. Refresh the original worker to retry.','탭 정보를 읽거나 저장하지 못했습니다. 기존 작업 창을 새로고침하세요.'],
+  initFailed:['队列面板初始化失败，请在原管理页查看运行诊断。','Panel failed to load. Check diagnostics on the original queue tab.','패널 초기화 실패. 기존 관리 탭에서 실행 진단을 확인하세요.'],
+  checkWorker:['请核对平台进度，关闭旧工作页并强制重置后重试。','Check progress, close the previous worker and use Force reset before restarting.','진도를 확인하고 이전 작업 창을 닫은 후 강제 초기화하세요.'],
+  mediaPaused:['已暂停，原因待确认。请在播放器中恢复播放。','Paused. Cause unknown. Resume in the player.','일시 정지됨. 원인을 확인할 수 없습니다. 플레이어에서 다시 재생하세요.'],
+  mediaResumed:['已恢复播放。','Playback resumed.','재생을 재개했습니다.'],
+  mediaBuffering:['正在缓冲','Buffering','버퍼링 중'],
   'theme.label':['外观','Appearance','테마'],
   'theme.system':['跟随系统','System','시스템 설정'],
   'theme.light':['浅色','Light','라이트'],
   'theme.dark':['深色','Dark','다크'],
+  'wake.label':['队列运行时保持屏幕常亮','Keep screen awake while the queue runs','대기열 실행 중 화면 켜짐 유지'],
+  'wake.hint':['请让本轮管理页或播放页保持可见。系统仍可能休眠。','Keep the original queue tab or the player tab visible. The computer may still sleep.','이번 대기열을 시작한 탭이나 재생 탭이 화면에 보이도록 하세요. 컴퓨터는 절전 모드로 전환될 수 있습니다.'],
+  'wake.off':['已关闭','Off','꺼짐'],
+  'wake.idle':['当前页未申请','Inactive in this tab','이 탭에서 요청하지 않음'],
+  'wake.hidden':['当前页不可见，未启用常亮','Inactive while this tab is hidden','탭이 숨겨져 작동하지 않음'],
+  'wake.requesting':['当前页正在申请常亮','Requesting a wake lock for this tab','이 탭에서 화면 켜짐 유지 요청 중'],
+  'wake.held':['当前页已获得唤醒锁','Wake lock active in this tab','이 탭에서 화면 켜짐 유지 중'],
+  'wake.unavailable':['当前页不支持常亮','Wake lock unavailable in this tab','이 탭에서 지원되지 않음'],
+  'wake.denied':['当前页的常亮请求未获批准','Wake lock request denied for this tab','이 탭의 화면 켜짐 유지 요청이 거부됨'],
+  'wake.released':['当前页的唤醒锁已释放','Wake lock released in this tab','이 탭의 화면 켜짐 유지 해제됨'],
   noCheck:['课时完成勾尚未确认','Lesson checkmark not confirmed','차시 완료 표시 미확인'],
+  'unattended.label':['无人看守时优先继续','Keep going when unattended','자리 비움 중에도 계속 진행'],
+  'unattended.hint':['开始前可更改。普通打开提示 30 秒未确认时先播其他视频。建议同时勾选本轮自动确认。','Set before starting. If a routine prompt goes unanswered for 30 seconds, other videos play first. Consider enabling automatic confirmation for this run too.','시작 전에 설정하세요. 일반 재생 확인에 30초간 응답이 없으면 다른 영상부터 재생합니다. 이번 실행의 자동 확인도 함께 켜는 것이 좋습니다.'],
   consent:['自动确认工作页弹窗（仅本轮）','Auto-confirm worker dialogs this run','이번 작업 창에서만 자동 확인'],
   warning:['本轮工作页的普通课程确认框会自动选择确定。请确认你接受这些操作。安全验证和浏览器权限仍需手动处理。','Confirm ordinary course actions in this worker for this run? Security and permission prompts remain manual.','이번 작업 창의 일반 강의 확인을 자동 승인할까요? 보안 및 권한 요청은 직접 처리하세요.'],
   accepted:['已自动确认','Automatically confirmed','자동 확인됨'],
   manual:['等待人工确认','Waiting for your confirmation','사용자 확인 대기'],
-  cancelled:['已取消，队列已停止','Cancelled. Queue stopped.','취소되어 대기열 중지'],
+  'prompt.device':['其他设备或浏览器正在观看','Playback on another device or browser','다른 기기 또는 브라우저에서 재생 중'],
+  'prompt.routine':['课程确认','Course prompt','강의 확인'],
+  'prompt.expired':['已过出勤期','Attendance period ended','출석 인정 기간 만료'],
+  'prompt.sensitive':['账号或权限提示','Account or permission prompt','계정 또는 권한 확인'],
+  'prompt.unknown':['未识别的提示','Unrecognized prompt','미확인 안내'],
+  expiredPrompt:['平台提示已过出勤期，已跳过该课时。','Skipped this lesson because its attendance period ended.','출석 인정 기간이 지난 차시를 건너뛰었습니다.'],
+  promptPending:['打开视频时未收到确认，已保留当前进度。','No confirmation received. The queue is waiting at this video.','영상 열기 확인을 받지 못해 현재 영상에서 대기 중입니다.'],
+  promptWorker:['请重新打开本节，并亲自处理平台提示。','Reopen this video and respond to the site prompt.','영상을 다시 열고 안내를 직접 확인하세요.'],
+  promptManager:['请切回原工作页，点“重新打开本节”处理平台提示。','Switch to the original worker tab and click “Reopen video” to review the site prompt.','기존 작업 탭에서 “영상 다시 열기”를 누르고 안내를 확인하세요.'],
+  promptDeviceNote:['手动同意切换设备可能断开另一台设备。','Approving a switch manually may disconnect the other device.','기기 전환에 직접 동의하면 다른 기기의 연결이 끊길 수 있습니다.'],
+  promptRetryAt:['将在本地时间 {time} 重试打开本节，不会断开其他设备。','The queue will retry at {time} local time without disconnecting the other device.','현지 시각 {time}에 다른 기기의 연결을 끊지 않고 이 영상을 다시 엽니다.'],
+  promptDeferAt:['若到本地时间 {time} 仍未确认，将暂缓本节，先播其他视频。','If there is no confirmation by {time} local time, the queue will set this video aside and play others first.','현지 시각 {time}까지 응답이 없으면 이 영상을 보류하고 다른 영상부터 재생합니다.'],
+  promptEarlyWorker:['也可点“重新打开本节”立即处理。','To handle it now, click “Reopen video”.','지금 처리하려면 “영상 다시 열기”를 누르세요.'],
+  promptEarlyManager:['也可切回原工作页，点“重新打开本节”立即处理。','To handle it now, click “Reopen video” in the original worker tab.','지금 처리하려면 기존 작업 탭에서 “영상 다시 열기”를 누르세요.'],
+  deferPrompt:['普通打开确认未获授权，将先处理其他视频。','Routine playback confirmation was not authorized. Other videos will play first.','일반 재생 확인 권한이 없어 다른 영상부터 재생합니다.'],
+  deferTimeout:['未能打开视频，先处理其他视频。','Could not open this video. Other videos will play first.','영상을 열 수 없어 다른 영상부터 재생합니다.'],
+  openSkipped:['补试后仍无法打开，已跳过。','Skipped this video after the retry failed.','다시 시도해도 열리지 않아 이 영상을 건너뛰었습니다.'],
+  openNotRetried:['本轮未能补试，请核对平台进度。','Could not retry this video during this run. Check your progress in e-Class.','이번 실행에서 다시 시도하지 못했습니다. e-Class에서 진도를 확인하세요.'],
+  deviceRetry:['其他设备正在观看，稍后重试打开本节，不会断开其他设备。','Another device is playing the video. The queue will retry later without disconnecting it.','다른 기기에서 시청 중입니다. 연결을 끊지 않고 잠시 후 이 영상을 다시 엽니다.'],
+  deviceHold:['其他设备仍在观看，请人工处理。','Another device is still playing the video. Please review the prompt.','다른 기기에서 계속 시청 중입니다. 안내를 직접 확인하세요.'],
+  retryAutomatic:['正在重试打开本节','Retrying this video','영상 다시 여는 중'],
+  retryUnattended:['补试暂缓的视频','Retrying a deferred video','보류한 영상 다시 시도 중'],
+  waitingRetry:['等待重试','Waiting to retry','재시도 대기 중'],
+  waitingDefer:['即将暂缓','Deferral scheduled','보류 예정'],
+  retryOpen:['重新打开本节','Reopen video','영상 다시 열기'],
+  retryChanged:['无法核对当前视频。请在原工作页核对课程和进度，必要时停止后重新读取。','Cannot verify the current video. Check the original tab and progress, then stop and scan again if needed.','현재 영상을 확인할 수 없습니다. 기존 탭에서 강좌와 진도를 확인하고 필요하면 중지 후 다시 읽으세요.'],
+  pendingLabel:['等待确认','Awaiting confirmation','확인 대기 중'],
+  notConfirmed:['未收到确认，队列已停止。','No confirmation received. Queue stopped.','확인을 받지 못해 대기열을 중지했습니다.'],
   resume:['已处理提示，正在检查页面','Checking page after dialog','확인 후 페이지 확인 중'],
   leaving:['已发起结束，等待离开播放页','Exit requested. Waiting to leave the player.','종료 요청 후 이동 대기'],
   stuck:['未离开播放页，已停止重试，保存未确认','Still in player. Retries stopped. Save unconfirmed.','재생 화면 종료 실패. 재시도 중단, 저장 미확인'],
@@ -1342,6 +2194,7 @@ const kyWords={
   incomplete:['平台仍显示未完成','Still incomplete','미완료'],
   unknown:['未核验／读不到','Unverified or unreadable','확인 불가'],
   skipped:['已跳过','Skipped','건너뜀'],
+  deferred:['暂缓待补试','Deferred for retry','재시도 예정'],
   retryList:['切课前重新读取完成勾','Refreshing lesson checkmarks before leaving','강좌 전환 전 완료 표시 다시 확인'],
   retryOnce:['仍未完成，补播一次','Still incomplete, retrying once','미완료 영상 한 번 더 재생'],
   expiredOnly:['可学课时已处理，已跳过 {n} 节过期课时。','Available lessons processed. Skipped {n} expired lessons.','수강 가능한 차시 처리 완료. 만료된 차시 {n}개 건너뜀.'],
@@ -1598,7 +2451,12 @@ function kyLessonGroups(lessons){
   return {queue,expired,unavailable,displayed:[...queue,...expired,...unavailable]};
 }
 let kyShadow,kyPanel,kySelected=null,kyNoticeLang=null,kyView='queue';
-function kyPanelOpen(open){kyPanel.hidden=!open;if(open)kyRender();}
+function kyPanelOpen(open){
+  kyPanel.hidden=!open;
+  const prompt=kyShadow.getElementById('ky-open-prompt');
+  if(open){kyShadow.getElementById('message').after(prompt);kyRender();}
+  else kyShadow.append(prompt);
+}
 function kyShowView(next){
   kyView=next;if(!kyShadow)return;
   const q=kyShadow.getElementById('view-queue'),h=kyShadow.getElementById('view-help');
@@ -1614,10 +2472,34 @@ function kyMountPanel(){
   kyShadow.innerHTML=`<style>${KY_CSS}</style><button class="ky-float" id="ky-launch">学习队列</button><div class="ky-panel" hidden><button class="ky-close" id="ky-close" aria-label="关闭队列页面">关闭 ×</button><div class="ky-layout">${KY_HTML}</div></div>`;
   kyPanel=kyShadow.querySelector('.ky-panel');const $=id=>kyShadow.getElementById(id);
   $('catalog').insertAdjacentHTML('beforebegin','<section class="connection" style="flex-wrap:wrap;gap:12px"><label><input type="checkbox" id="round-confirm"> <span data-ky="consent"></span></label><button class="secondary" id="translate"></button><small role="status" id="translation-status"></small><details id="translation-info"><summary data-ky="diagnostic"></summary><code></code></details></section>');
+  $('catalog').insertAdjacentHTML('beforebegin',`<section class="connection ky-unattended-row">
+    <label><input type="checkbox" id="ky-unattended" aria-describedby="ky-unattended-hint"> <span data-ky="unattended.label"></span></label>
+    <span id="ky-unattended-hint" data-ky="unattended.hint"></span>
+  </section>
+  <section class="connection ky-wake-row">
+    <label><input type="checkbox" id="ky-wake" aria-describedby="ky-wake-status ky-wake-hint"> <span data-ky="wake.label"></span></label>
+    <span id="ky-wake-status" role="status"></span>
+    <span id="ky-wake-hint" data-ky="wake.hint"></span>
+  </section>`);
+  kyShadow.querySelector('[data-ky="help.dialogsBody"]').insertAdjacentHTML('afterend',`
+    <dt data-ky="help.unattended"></dt><dd data-ky="help.unattendedBody"></dd>
+    <dt data-ky="help.device"></dt><dd data-ky="help.deviceBody"></dd>
+    <dt data-ky="help.wake"></dt><dd data-ky="help.wakeBody"></dd>`);
   $('run-log').insertAdjacentHTML('afterend','<details id="outcomes"><summary></summary><ul></ul></details>');
+  $('run-log').insertAdjacentHTML('afterend','<details id="ky-trace"><summary data-ky="traceTitle"></summary><pre></pre></details>');
+  $('ky-trace').ontoggle=kyRenderTrace;
+  kyPanel.insertAdjacentHTML('afterend',`<section id="ky-open-prompt" hidden>
+    <strong id="ky-prompt-heading"></strong><div id="ky-prompt-note" role="status"></div>
+    <button type="button" class="primary" id="ky-retry-open" data-ky="retryOpen"></button>
+  </section>`);
+  $('ky-retry-open').onclick=()=>{
+    if(!kyRetryOpen())$('ky-prompt-note').textContent=kyT('retryChanged');
+  };
   $('round-confirm').onchange=e=>{
     const r=kyLoad().run;
-    const yes=e.target.checked&&window.confirm(kyT('warning'));
+    // A preference change is not a platform confirmation.
+    const nativeConfirm=globalThis.__kyDialogGuard?.original||window.confirm;
+    const yes=e.target.checked&&nativeConfirm.call(unsafeWindow,kyT('warning'));
     e.target.checked=yes;
     if(r?.status==='running')GM_setValue(KY_CONFIRM,yes?r.token:'');else kyOptIn=yes;
     kyRender();
@@ -1641,10 +2523,24 @@ function kyMountPanel(){
   };
   systemTheme?.addEventListener('change',()=>applyTheme(kyPrefs().theme));
   $('ky-theme').onchange=e=>updatePrefs({theme:kyThemeChoice(e.target.value)});
+  $('ky-wake').onchange=e=>{updatePrefs({wakeLock:e.target.checked});kySyncWake();};
+  $('ky-unattended').onchange=e=>{
+    const live=kyLoad().run;
+    if(kyActive(live)){e.target.checked=live.unattended===true;return;}
+    updatePrefs({unattended:e.target.checked});
+  };
   $('current').onclick=()=>updatePrefs({mode:'current'});$('global').onclick=()=>updatePrefs({mode:'global'});
   $('rate').oninput=e=>updatePrefs({rate:parseRate(e.target.value)});
   $('scan').onclick=safe(kyScan);$('start').onclick=safe(()=>kyStart('play'));$('stop').onclick=safe(kyStop);$('reset').onclick=safe(kyForceReset);
-  let kyRenderSig='';
+  let kyRenderSig='',outcomeSig='',outcomeRun,expandedOnce=false;
+  let titlePrefix='';
+  function indicatePrompt(label){
+    // Remove only the prefix we added. The platform may update its own title.
+    const current=document.title||'';
+    const base=titlePrefix&&current.startsWith(titlePrefix)?current.slice(titlePrefix.length):current;
+    titlePrefix=label?'['+kyT(label)+'] ':'';
+    if(titlePrefix+base!==current)document.title=titlePrefix+base;
+  }
   kyRender=()=>{
     const s=kyLoad(),r=s.run,p=kyPrefs(),running=['running','stopping'].includes(r?.status);
     kySetLang(p.lang);
@@ -1656,27 +2552,63 @@ function kyMountPanel(){
     const courses=Object.values(s.catalog||{});
     if(!kyOwn(r))kyTranslate(courses);
     const consent=running&&r.task==='play'?kyEnabled(r):kyOptIn;
-    const sig=[consent,kyTitleRev,p.translate,KY_VERSION,kyLang,p.mode,p.rate,kySelected,r?.status,r?.phase,r?.message,r?.actualRate,Math.floor((Number(r?.mediaTime)||0)/5),r?.mediaDuration,r?.lastMediaTick?1:0,r?.logs?.length,lastLog?.at,lastLog?.text,r?.courseKey,catalogSig].join('§');
-    if(sig===kyRenderSig)return;
+    const unattended=running?r.unattended===true:p.unattended!==false;
+    const sig=[unattended,r?.openPrompt?.kind,r?.openPrompt?.retryAt,r?.openPrompt?.deferAt,!!kyOwn(r),p.wakeLock,kyWakeStatus,kyTabNotice,r?.paused,r?.mediaInfo?.mediaState,r?.interrupted,consent,kyTitleRev,p.translate,KY_VERSION,kyLang,p.mode,p.rate,kySelected,r?.status,r?.phase,r?.message,r?.actualRate,Math.floor((Number(r?.mediaTime)||0)/5),r?.mediaDuration,r?.lastMediaTick?1:0,r?.logs?.length,lastLog?.at,lastLog?.text,r?.courseKey,catalogSig].join('§');
+    const nextOutcomes=JSON.stringify([r?.token,!!r?.openPrompt,r?.issues,r?.results]);
+    if(sig===kyRenderSig&&nextOutcomes===outcomeSig)return;
+    outcomeSig=nextOutcomes;
     kyRenderSig=sig;
     kyApplyLabels();
     for(const [id,lang] of [['lang-zh','zh'],['lang-en','en'],['lang-ko','ko']]){const on=kyLang===lang;$(id).classList.toggle('selected',on);$(id).setAttribute('aria-pressed',String(on));}
-    if(kyNoticeLang!==kyLang){kyNoticeLang=kyLang;$('message').textContent=kyT('notice');$('ky-close').textContent=kyT('close');}
+    const notice=r?.interrupted?'checkWorker':(kyTabNotice||'notice');
+    if(kyNoticeLang!==kyLang||$('message').textContent!==kyT(notice)){
+      kyNoticeLang=kyLang;$('message').textContent=kyT(notice);$('ky-close').textContent=kyT('close');
+    }
     $('source').textContent='Tampermonkey · v'+KY_VERSION;
     for(const n of ['current','global']){$(n).classList.toggle('selected',p.mode===n);$(n).setAttribute('aria-pressed',String(p.mode===n));}
     $('rate').value=p.rate;$('rate-label').textContent=p.rate+'×';
     $('scope-note').textContent=kyT(p.mode==='global'?'scope.note.global':'scope.note.current');
     const footer=kyShadow.getElementById('sidebar-footer-text');if(footer)footer.textContent=kyT('sidebar.normal');
     for(const n of ['current','global','rate','scan','start'])$(n).disabled=running;$('stop').disabled=!running;
+    $('start').disabled=running||!!r?.interrupted;
     $('reset').disabled=!r||!['running','stopping','error'].includes(r.status);
     $('actual-rate').textContent=r?.actualRate?r.actualRate+'×':kyT('stats.unknown');
     const statusLabel=r?(kyT('status.'+r.status)==='status.'+r.status?r.status:kyT('status.'+r.status)):'';
     const mediaClock=n=>Number.isFinite(n)?Math.floor(n/60)+':'+String(Math.floor(n%60)).padStart(2,'0'):'--:--';
-    const runMessage=r?.status==='running'&&r.phase==='playing'&&r.lastMediaTick?kyT('status.playing',{time:mediaClock(r.mediaTime),duration:mediaClock(r.mediaDuration)}):r?.message;
-    $('run-status').textContent=r?statusLabel+' · '+kyLoc(runMessage||''):kyT('run.idle.detail');
-    $('ky-launch').textContent=kyT(running?'launch.running':'launch');
+    let runMessage=r?.message;
+    if(r?.status==='running'&&r.phase==='playing'&&r.lastMediaTick){
+      const time=mediaClock(r.mediaTime),duration=mediaClock(r.mediaDuration);
+      const label=r.paused?'mediaPaused':r.mediaInfo?.mediaState==='buffering'?'mediaBuffering':null;
+      runMessage=label?kyT(label)+' · '+time+' / '+duration:kyT('status.playing',{time,duration});
+    }
+    const pendingOpen=!!(r?.openPrompt&&r.status==='running'&&r.phase==='opening');
+    const isWorker=!!kyOwn(r);
+    const showPrompt=pendingOpen&&(isWorker||r.token===kyChildToken||r.token===kyTab.kyManagerToken);
+    const retryAt=pendingOpen&&r.openPrompt.retryAt;
+    const scheduledAt=retryAt||(pendingOpen&&r.openPrompt.deferAt);
+    const label=scheduledAt?(retryAt?'waitingRetry':'waitingDefer'):'pendingLabel';
+    indicatePrompt(showPrompt&&isWorker&&label);
+    $('ky-open-prompt').hidden=!showPrompt;
+    $('ky-retry-open').hidden=!showPrompt||!isWorker;
+    if(pendingOpen){
+      const category=kyT('prompt.'+r.openPrompt.kind);
+      const time=scheduledAt&&new Date(scheduledAt).toLocaleTimeString(kyLangTag(),{
+        hour:'2-digit',minute:'2-digit',second:'2-digit',hourCycle:'h23'
+      });
+      const schedule=time?kyT(retryAt?'promptRetryAt':'promptDeferAt',{time}):'';
+      runMessage=category+' · '+(schedule||kyT('promptPending'));
+      $('ky-prompt-heading').textContent=[category,r.before?.title].filter(Boolean).join(' · ');
+      const action=scheduledAt?(isWorker?'promptEarlyWorker':'promptEarlyManager'):(isWorker?'promptWorker':'promptManager');
+      $('ky-prompt-note').textContent=[schedule,kyT(action),r.openPrompt.kind==='device'&&kyT('promptDeviceNote')].filter(Boolean).join(' ');
+    }
+    $('run-status').textContent=r?(pendingOpen?kyT(label):statusLabel)+' · '+kyLoc(runMessage||''):kyT('run.idle.detail');
+    $('ky-launch').textContent=kyT(showPrompt?label:running?'launch.running':'launch');
     $('run-log').replaceChildren(...(r?.logs||[]).slice(-8).reverse().map(l=>{const li=document.createElement('li');li.textContent=new Date(l.at).toLocaleTimeString(kyLangTag(),{timeZone:'Asia/Shanghai'})+' '+kyLoc(l.text);return li;}));
     $('round-confirm').checked=consent;$('round-confirm').disabled=r?.status==='stopping'||(running&&r.task==='scan');
+    $('ky-unattended').checked=unattended;$('ky-unattended').disabled=running;
+    $('ky-wake').checked=p.wakeLock!==false;
+    $('ky-wake-status').dataset.state=kyWakeStatus;
+    $('ky-wake-status').textContent=kyT('wake.'+kyWakeStatus);
     $('translate').disabled=kyLang==='ko'||!!kyOwn(r);
     $('translate').textContent=kyT(p.translate&&kyLang!=='ko'&&!kyTitleRetry()?'original':'translate');
     $('translation-status').textContent=kyTitleStatus?kyT(kyTitleStatus):'';
@@ -1684,10 +2616,24 @@ function kyMountPanel(){
     $('translation-info').querySelector('code').textContent=kyTitleDetail;
     const results=Object.values(r?.results||{}).map(x=>x.status==='retrying'?{...x,status:'pending'}:x).concat((r?.issues||[]).map(x=>({...x,status:'skipped'})));
     const report=$('outcomes');report.hidden=!results.length;
-    report.querySelector('summary').textContent=['done','incomplete','unknown','skipped','pending'].map(k=>kyT(k)+' '+results.filter(x=>x.status===k).length).join(' · ');
+    if(outcomeRun!==r?.token){
+      outcomeRun=r?.token;expandedOnce=false;report.open=false;
+    }
+    // Surface skipped items once per run, then respect a manual collapse.
+    if(!expandedOnce&&results.length&&(r.openPrompt||r.status==='error'||r.status==='partial')){
+      report.open=true;expandedOnce=true;
+    }
+    const outcomeTypes=['done','incomplete','unknown','skipped','pending'];
+    if(results.some(x=>x.status==='deferred'))outcomeTypes.push('deferred');
+    report.querySelector('summary').textContent=outcomeTypes.map(k=>kyT(k)+' '+results.filter(x=>x.status===k).length).join(' · ');
     report.querySelector('ul').replaceChildren(...results.map(x=>{
       const li=document.createElement('li');
-      li.textContent=[kyT(x.status),kyDisplayTitle(s.catalog[x.courseKey]||{key:x.courseKey}),x.lessonId,x.title?kyDisplayTitle(x):kyLoc(x.message||''),x.unitId].filter(Boolean).join(' · ');
+      const course=s.catalog[x.courseKey];
+      const lesson=x.lessonId&&course?.lessons?.find(l=>String(l.id)===String(x.lessonId));
+      const unit=x.title&&x.title!==lesson?.title?kyDisplayTitle(x):'';
+      const reason=x.message?kyLoc(x.message):x.expired?kyT('badge.expired'):'';
+      li.textContent=[kyT(x.status),course?.title?kyDisplayTitle(course):x.courseKey,
+        lesson?.title?kyDisplayTitle(lesson):x.lessonId,unit,x.unitId,reason].filter(Boolean).join(' · ');
       return li;
     }));
     $('catalog').replaceChildren(...courses.map(c=>{const b=document.createElement('button');b.className='catalog-item';b.disabled=!c.lessons;const name=document.createElement('span'),status=document.createElement('small');name.textContent=kyDisplayTitle(c);status.textContent=c.lessons?kyT('catalog.unfinished',{n:c.lessons.filter(l=>l.videoCompletion!=='complete').length}):kyT('catalog.unscanned');b.append(name,status);b.onclick=()=>{kySelected=c.key;kyRender();};return b;}));

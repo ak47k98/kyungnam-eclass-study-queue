@@ -5,7 +5,7 @@ root=Path(__file__).resolve().parent
 base=root.parent/'extension'
 out=root.parent.parent/'outputs'
 out.mkdir(exist_ok=True)
-version='0.4.10'
+version='0.4.16'
 # 更新地址只从本地读取，避免随仓库公开：
 #   1) 环境变量 KY_UPDATE_BASE（设为空字符串可强制生成无更新地址的干净版本）
 #   2) work/userscript/local.config.json 的 updateBase 字段（该文件已加入 .gitignore）
@@ -74,7 +74,7 @@ UPDATE_LINES// @description  仅播放未完成视频；当前/全局课程切�
 '''.replace('VERSION',version).replace('UPDATE_LINES',update_lines)
 css+='\n'+(root/'theme.css').read_text()
 ui=(root/'ui.js').read_text()
-parts=[module('model.mjs'),module('adapter.mjs'),module('decisions.mjs'),actions,'const KY_VERSION='+json.dumps(version)+';','const KY_HTML='+json.dumps(html,ensure_ascii=False)+';','const KY_CSS='+json.dumps(css,ensure_ascii=False)+';',(root/'i18n.js').read_text(),(root/'runtime.js').read_text(),(root/'review.js').read_text(),(root/'titles.js').read_text(),ui,'kyBoot();']
+parts=[module('model.mjs'),module('adapter.mjs'),module('decisions.mjs'),actions,'const KY_VERSION='+json.dumps(version)+';','const KY_HTML='+json.dumps(html,ensure_ascii=False)+';','const KY_CSS='+json.dumps(css,ensure_ascii=False)+';',(root/'i18n.js').read_text(),(root/'runtime.js').read_text(),(root/'lifecycle.js').read_text(),(root/'wake.js').read_text(),(root/'review.js').read_text(),(root/'dialogs.js').read_text(),(root/'unattended.js').read_text(),(root/'titles.js').read_text(),ui,'kyBoot();']
 script=header+'\n(function(){\n\'use strict\';\n'+ '\n\n'.join(parts)+'\n})();\n'
 target=out/'kyungnam-study-queue.user.js'
 temporary=target.with_suffix('.js.tmp')

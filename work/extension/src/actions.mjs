@@ -55,52 +55,116 @@ export function installPlaybackController(config) {
   let timer,video,stopped=false,lastTime=-1,lastMove=Date.now(),lastSentAt=0,rateWrites=0,ready=false,busy=false,loadRetries=0,stallNudges=0,stallRetries=0,loadStarted=config.startedAt,reloadingDocument=null;
   const idleLimit=()=>(typeof document!=='undefined'&&document.visibilityState==='hidden')?90000:45000;
   const send=(type,extra={})=>chrome.runtime.sendMessage({type,token:config.token,unitId:config.unitId,...extra}).catch(()=>{});
-  const onProgress=()=>{
-    if(stopped||!video)return;
-    const now=Date.now(),t=video.currentTime;
-    if(Number.isFinite(t)&&t>lastTime+.05){lastTime=t;lastMove=now;}
-    if(now-lastSentAt>5000){lastSentAt=now;send('MEDIA_TICK',{actualRate:video.playbackRate,mediaTime:video.currentTime,duration:video.duration,paused:video.paused});}
+  let paused=!!config.paused,buffering=false,lastEvent='init';
+  const secondsSince=at=>Math.max(0,Math.floor((Date.now()-at)/1000));
+  const position=()=>Number.isFinite(video?.currentTime)?video.currentTime:null;
+  const diagnostics=()=>{
+    const isEnded=!!video?.ended,isPaused=!!video?.paused||paused;
+    return {
+      paused:isPaused,ended:isEnded,readyState:video?.readyState??null,errorCode:video?.error?.code??null,
+      lastEvent,visibility:document.visibilityState||'visible',
+      stalledSeconds:isPaused?0:secondsSince(video?lastMove:loadStarted),thresholdSeconds:idleLimit()/1000,
+      mediaTime:position(),duration:Number.isFinite(video?.duration)?video.duration:null,
+      actualRate:video?.playbackRate??null,
+      mediaState:isEnded?'ended':video?.error?'error':isPaused?'paused':buffering||!video||video.readyState<3?'buffering':'playing'
+    };
   };
-  const unhook=target=>{if(target){target.removeEventListener('ended',ended);target.removeEventListener('error',mediaError);target.removeEventListener('timeupdate',onProgress);target.removeEventListener('loadedmetadata',resetPosition);target.pause();}};
-  const cleanup=()=>{stopped=true;clearInterval(timer);unhook(video);};
-  const resetPosition=()=>{if(!stopped&&Number.isFinite(video.duration)&&(config.replay||video.ended||video.currentTime>=video.duration-.25))video.currentTime=0;};
-  const recover=(kind='load')=>{
+  const report=(type,extra={})=>{
+    if(stopped)return;
+    lastSentAt=Date.now();
+    send(type,{...diagnostics(),...extra});
+  };
+  const resetClock=()=>{
+    lastTime=position()??-1;
+    lastMove=Date.now();
+    if(video?.readyState<1)loadStarted=lastMove;
+  };
+  const syncPause=()=>{
+    const changed=paused!==video.paused;
+    paused=video.paused;
+    if(changed||paused){buffering=false;resetClock();}
+    return changed;
+  };
+  const onMediaState=event=>{
+    if(stopped||event.target!==video||video.error)return;
+    if(video.ended){ended();return;}
+    lastEvent=event.type;
+    syncPause();
+    if(event.type==='playing'){buffering=false;resetClock();}
+    if(!paused&&['waiting','stalled'].includes(event.type))buffering=true;
+    report('MEDIA_TICK');
+  };
+  const onProgress=()=>{
+    if(stopped||!video||video.error)return;
+    if(video.ended){ended();return;}
+    const changed=syncPause();
+    if(!paused&&position()!==null&&video.currentTime>lastTime+.05){
+      lastEvent='timeupdate';buffering=false;resetClock();
+    }
+    if(changed||Date.now()-lastSentAt>5000)report('MEDIA_TICK');
+  };
+  const stateEvents=['pause','playing','waiting','stalled'];
+  const unhook=target=>{
+    if(!target)return;
+    for(const event of stateEvents)target.removeEventListener(event,onMediaState);
+    target.removeEventListener('ended',ended);target.removeEventListener('error',mediaError);
+    target.removeEventListener('timeupdate',onProgress);target.removeEventListener('loadedmetadata',resetPosition);
+    target.pause();
+  };
+  const cleanup=()=>{if(stopped)return;stopped=true;clearInterval(timer);unhook(video);};
+  const resetPosition=()=>{if(!stopped&&!paused&&Number.isFinite(video.duration)&&(config.replay||video.ended||video.currentTime>=video.duration-.25))video.currentTime=0;};
+  const recover=(kind,details)=>{
     const frame=document.querySelector('#contentViewer');
     if(kind==='stall'?stallRetries>=1:loadRetries>=2)return false;
     if(!frame?.contentWindow)return false;
     if(kind==='stall')stallRetries++;else loadRetries++;
     unhook(video);video=null;ready=false;rateWrites=0;lastTime=-1;lastSentAt=0;loadStarted=lastMove=Date.now();
-    // Reload only the same platform-owned media iframe. Load failures get a
-    // second chance before the queue gives up; failed loads never count as ended.
+    // Keep the failed element's diagnostics, including its clock and error code.
     try{reloadingDocument=frame.contentDocument;frame.contentWindow.location.reload();}catch{return false;}
-    send('MEDIA_RETRY',{message:kind==='stall'?'媒体停滞，正在重新加载原播放器一次。':'媒体加载失败，正在重新加载原播放器重试。'});
+    report('MEDIA_RETRY',{...details,message:kind==='stall'?'媒体停滞，正在重新加载原播放器一次。':'媒体加载失败，正在重新加载原播放器重试。'});
     return true;
   };
-  const nudge=(interrupted=false)=>{
-    if(!video||stopped||stallNudges>=1)return false;
-    stallNudges++;lastMove=Date.now();lastTime=video.currentTime;lastSentAt=0;
-    send('MEDIA_RETRY',{message:interrupted?'播放中断，正在重试。':'媒体 45 秒没有推进，正在先重试播放。'});
-    try{
-      const playing=video;
-      Promise.resolve(playing.play()).catch(error=>failed(error,playing));
-      if(playing.paused){const button=playing.ownerDocument?.querySelector('#test_player .vjs-play-control');if(button)button.click();}
-    }catch(error){failed(error,video);}
+  const requestPlay=source=>{
+    try{Promise.resolve(source.play()).catch(error=>failed(error,source));}
+    catch(error){failed(error,source);}
+  };
+  const nudge=(details,interrupted=false)=>{
+    if(!video||video.paused||stopped||stallNudges>=1)return false;
+    stallNudges++;
+    report('MEDIA_RETRY',{...details,message:interrupted?'播放中断，正在重试。':'媒体 '+details.stalledSeconds+' 秒没有推进，正在先重试播放。'});
+    resetClock();
+    requestPlay(video);
     return true;
   };
   const failed=(error,source)=>{
     if(stopped||(source&&source!==video))return;
-    if(error.name==='NotAllowedError'){send('MEDIA_ERROR',{message:'浏览器阻止自动播放，请手动开始后重新运行。',fatal:true});cleanup();return;}
-    // A background interruption can reject play() even when the stream is healthy.
-    if(error.name==='AbortError'&&source){
-      if(nudge(true))return;
-      if(recover('stall'))return;
+    // A pause can reject an outstanding play() promise before the pause event.
+    if(source&&error.name==='AbortError'&&source.paused&&!source.error){
+      if(source.ended){ended();return;}
+      lastEvent='AbortError';syncPause();report('MEDIA_TICK');return;
     }
-    if(error.mediaStall&&nudge())return;
-    if(error.name==='NotSupportedError'||error.mediaLoad||error.mediaStall){if(recover(error.mediaStall?'stall':'load'))return;}
-    send('MEDIA_ERROR',{message:error.message});cleanup();
+    const details=diagnostics();
+    if(error.mediaStall)details.mediaState='buffering';
+    if(error.name==='NotAllowedError'){
+      report('MEDIA_ERROR',{mediaState:'error',message:'浏览器阻止自动播放，请手动开始后重新运行。',fatal:true});cleanup();return;
+    }
+    if(error.name==='AbortError'&&source){
+      if(nudge(details,true)||recover('stall',details))return;
+    }
+    if(error.mediaStall&&nudge(details))return;
+    if(error.name==='NotSupportedError'||error.mediaLoad||error.mediaStall){
+      if(recover(error.mediaStall?'stall':'load',details))return;
+    }
+    report('MEDIA_ERROR',{...details,mediaState:'error',message:error.message});cleanup();
   };
-  const ended=()=>{if(stopped)return;send('MEDIA_ENDED',{actualRate:video.playbackRate,mediaTime:video.currentTime,duration:video.duration});cleanup();};
-  const mediaError=event=>{failed(Object.assign(new Error('播放器报告媒体错误；重试后仍无法加载。'),{mediaLoad:true}),event?.target);};
+  const ended=()=>{
+    if(stopped)return;
+    lastEvent='ended';report('MEDIA_ENDED',{ended:true,mediaState:'ended'});cleanup();
+  };
+  const mediaError=event=>{
+    lastEvent='error';
+    failed(Object.assign(new Error('播放器报告媒体错误；重试后仍无法加载。'),{mediaLoad:true}),event?.target);
+  };
   const locate=doc=>{
     // Navigation is asynchronous: the failed old document can remain attached
     // for several ticks. Wait for its replacement before judging the retry.
@@ -121,21 +185,38 @@ export function installPlaybackController(config) {
   const tick=async()=>{
     if(stopped||busy)return;busy=true;
     try{
-      if(video&&!video.isConnected){unhook(video);video=null;ready=false;rateWrites=0;lastTime=-1;lastSentAt=0;lastMove=Date.now();}
-      if(!video){video=locate(document);if(!video){if(Date.now()-loadStarted>idleLimit())throw Object.assign(new Error('45 秒内未加载媒体。'),{mediaLoad:true});return;}video.addEventListener('ended',ended);video.addEventListener('error',mediaError);video.addEventListener('timeupdate',onProgress);}
-      if(video.error)throw Object.assign(new Error('视频源加载失败；重试后仍无法加载。'),{mediaLoad:true});
+      if(video&&!video.isConnected){
+        unhook(video);video=null;ready=false;rateWrites=0;lastTime=-1;lastSentAt=0;loadStarted=lastMove=Date.now();
+      }
+      if(!video){
+        video=locate(document);
+        if(!video){
+          if(paused){report('MEDIA_TICK');return;}
+          if(Date.now()-loadStarted>idleLimit())throw Object.assign(new Error(secondsSince(loadStarted)+' 秒内未加载媒体。'),{mediaLoad:true});
+          return;
+        }
+        lastEvent='attached';buffering=false;
+        for(const event of stateEvents)video.addEventListener(event,onMediaState);
+        video.addEventListener('ended',ended);video.addEventListener('error',mediaError);video.addEventListener('timeupdate',onProgress);
+      }
+      if(video.error){lastEvent='error';throw Object.assign(new Error('视频源加载失败；重试后仍无法加载。'),{mediaLoad:true});}
       if(!ready){
         video.muted=true;video.defaultPlaybackRate=config.rate;video.playbackRate=config.rate;rateWrites++;
         if(video.readyState>=1)resetPosition();else video.addEventListener('loadedmetadata',resetPosition,{once:true});
         ready=true;lastMove=Date.now();
-        // preload is only a browser hint. Even preload=auto can remain at
-        // HAVE_NOTHING until play(); Video.js initialization is checked above.
-        // Do not await a stuck promise: later ticks still enforce the timeout.
-        const playing=video;Promise.resolve(playing.play()).catch(error=>failed(error,playing));
+        // A replaced player inherits a paused session until playback resumes.
+        if(!paused)requestPlay(video);
       }
       if(!video||stopped)return;
-      if(video.readyState<1){if(Date.now()-loadStarted>idleLimit())throw Object.assign(new Error('视频元数据加载超时。'),{mediaLoad:true});return;}
-      if(stopped)return;
+      if(video.ended){ended();return;}
+      // Poll too: a suspended tab may miss the event. Pauses never consume the stall budget.
+      const changed=syncPause();
+      if(paused){report('MEDIA_TICK');return;}
+      if(video.readyState<1){
+        if(Date.now()-loadStarted>idleLimit())throw Object.assign(new Error('视频元数据加载超时。'),{mediaLoad:true});
+        if(changed)report('MEDIA_TICK');
+        return;
+      }
       if(video.playbackRate!==config.rate){
         if(rateWrites>=2){
           // 平台拒绝期望倍速时不再把整个队列停掉：采纳平台速度继续播放，
@@ -143,15 +224,21 @@ export function installPlaybackController(config) {
           const platformRate=video.playbackRate;
           config.rate=Number.isFinite(platformRate)&&platformRate>0?platformRate:config.rate;
           rateWrites=0;
-          send('MEDIA_RETRY',{message:'平台重置了播放速度，已按实际速度 '+config.rate+'× 继续，优先完成课程。'});
+          report('MEDIA_RETRY',{message:'平台重置了播放速度，已按实际速度 '+config.rate+'× 继续，优先完成课程。'});
         }else{video.playbackRate=config.rate;rateWrites++;}
       }
-      if(video.currentTime>lastTime+.05){lastTime=video.currentTime;lastMove=Date.now();}
-      if(video.ended){ended();return;}
-      if(Date.now()-lastMove>idleLimit())throw Object.assign(new Error('媒体 45 秒没有推进。'),{mediaStall:true});
-      lastSentAt=Date.now();send('MEDIA_TICK',{actualRate:video.playbackRate,mediaTime:video.currentTime,duration:video.duration,paused:video.paused});
+      if(video.currentTime>lastTime+.05){lastTime=video.currentTime;lastMove=Date.now();buffering=false;}
+      if(Date.now()-lastMove>idleLimit())throw Object.assign(new Error('媒体 '+secondsSince(lastMove)+' 秒没有推进。'),{mediaStall:true});
+      report('MEDIA_TICK');
     }catch(error){failed(error);}
     finally{busy=false;}
   };
-  globalThis.__kyQueueController={token:config.token,stop:cleanup};timer=setInterval(tick,2000);tick();return {installed:true};
+  // After a suspended tab wakes, the queue timer can precede both the pause
+  // event and this controller's next tick. Check the element before acting.
+  const syncPaused=()=>{
+    if(stopped||!video?.isConnected||video.error||video.ended||!video.paused)return false;
+    syncPause();report('MEDIA_TICK');return true;
+  };
+  globalThis.__kyQueueController={token:config.token,stop:cleanup,syncPaused};
+  timer=setInterval(tick,2000);tick();return {installed:true};
 }

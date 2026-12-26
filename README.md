@@ -69,6 +69,27 @@ https://raw.githubusercontent.com/ak47k98/kyungnam-eclass-study-queue/main/outpu
 
 面板左侧还有“使用说明”页面，里面有更详细的步骤和常见问题。
 
+**视频没有播放时，怎样尽量避免自动休眠？**
+
+“队列运行时保持屏幕常亮”默认开启。请让本轮管理页或播放页至少有一个保持可见，并确认该页显示“当前页已获得唤醒锁”。暂停、缓冲、加载失败等待或停止保存期间，脚本仍会尝试保持常亮。手动暂停后仍需自行恢复播放。
+
+切回标签页时会重新申请。队列结束、强制重置或取消勾选时会释放。常亮会增加耗电。两个页面都隐藏、窗口最小化、合盖或系统限制用电时，电脑仍可能休眠。脚本不会修改系统电源设置。[浏览器唤醒锁的适用条件](https://developer.mozilla.org/zh-CN/docs/Web/API/Screen_Wake_Lock_API)
+
+**离开电脑前**
+
+新播放队列默认开启 **无人看守时优先继续**。可以在开始前关闭。若希望自动处理已识别的普通课程确认框，请另行勾选 **自动确认工作页弹窗（仅本轮）**。此授权每轮重新选择。
+
+- 打开视频时遇到未授权的普通确认，脚本会留出 30 秒供你处理。若没有答复，先播放其他视频。打开失败或一直停留在详情页的视频也会暂缓。离开本课程前会重新读取列表，只对仍可播放且未完成的视频补试一次。
+- 平台明确提示其他设备正在观看时，脚本依次等待 1、3、5 分钟后尝试重新打开原视频，面板显示下次重试时间。三次后仍冲突就等你决定。脚本不会自动断开其他设备。
+- 登录、身份验证和未知提示仍需手动处理。播放器提供的课时或视频编号与队列冲突时，脚本会停止并保留页面。手动暂停和“停止并保存”照常生效。
+
+**遇到暂停或返回后没有继续时**
+
+- 工作页显示“等待确认”时，队列会停在该视频。切回标题带有“等待确认”的工作页，点 **重新打开本节**，再按平台提示操作。其他设备或浏览器的连接由你决定，脚本不会自动断开。若不想继续，可在管理页点“停止并保存”。
+- 播放器显示暂停时，请切回工作页查看提示，手动恢复播放。队列会保留位置并等待，不会因暂停时间过长而重载播放器。
+- 退出后如果没有继续，请展开“运行记录”下方的“运行诊断”。翻页时如果暂时读不到工作页身份，脚本会逐步延长间隔，连同首次读取最多检查 8 次。请保留原标签页。看到 `tab-recovered` 表示已重新确认身份。
+- 休眠后，脚本会核对当前页面和课程，再决定是否继续。若重试失败但视频仍在播放，请在原播放器使用 **출석(종료)** 退出并核对进度。若提示心跳中断，请核对平台进度，关闭旧工作页，再点“强制重置”并重新读取课程。
+
 ### 出勤与完成判定
 
 脚本根据平台显示的学习时长发起正常退出。离开播放页后，单元进度会在下一个视频结束后或切换课程前复查。媒体加载失败时页面可能继续等待，实际出勤以平台记录为准。
@@ -81,7 +102,7 @@ https://raw.githubusercontent.com/ak47k98/kyungnam-eclass-study-queue/main/outpu
 
 ```sh
 KY_UPDATE_BASE= python3 work/userscript/build.py
-node --test work/userscript/test.mjs work/extension/test/*.test.mjs
+node --test work/userscript/test.mjs work/userscript/*.test.mjs work/extension/test/*.test.mjs
 ```
 
 空的 `KY_UPDATE_BASE` 会生成不含自动更新地址的干净脚本。若要给自己的构建配置更新源，复制 `work/userscript/local.config.example.json` 为 `local.config.json` 并填写 `updateBase`；只使用你信任的地址。
@@ -165,6 +186,27 @@ Tampermonkey checks periodically. GitHub caching may delay detection. This URL t
 
 The sidebar also contains a **How to use** page with detailed steps and common questions.
 
+**Keeping the screen awake**
+
+**Keep screen awake while the queue runs** is on by default. Keep the original queue tab or player tab visible and look for **Wake lock active in this tab**. The script requests a screen wake lock even during pauses, buffering, media loading failures and saving. Resume paused videos manually.
+
+The script requests a new lock when the tab becomes visible again. It releases the lock when the run ends, you reset the queue or you turn the option off. Keeping the screen awake uses more power. The computer may still sleep if both tabs are hidden, the window is minimized, the lid is closed or power saving is active. The script leaves your system power settings unchanged. [Browser wake lock requirements](https://developer.mozilla.org/en-US/docs/Web/API/Screen_Wake_Lock_API)
+
+**Before stepping away**
+
+**Keep going when unattended** is on by default for new playback runs. You can turn it off before starting. To accept recognized routine prompts, separately enable **Auto-confirm worker dialogs this run** for each run.
+
+- The queue gives you 30 seconds to respond to a routine playback prompt if automatic confirmation is off. It sets aside unanswered videos and failed or stalled openings, then plays the other videos first. Before leaving the course it checks the list and retries eligible unfinished videos once.
+- If e-Class reports playback on another device, the queue waits 1, then 3, then 5 minutes between attempts to reopen the same video. The panel shows the next retry time. If the conflict persists, the queue waits for your decision. It never disconnects another device automatically.
+- Handle sign-in, verification and unknown prompts yourself. If the player reports a conflicting lesson or video ID, the queue stops and leaves the page open. Pause and **Stop & save** still work.
+
+**If playback pauses or the queue stops after exiting**
+
+- If the tab says **Awaiting confirmation**, the queue is waiting for your decision. Return to the tab marked **Awaiting confirmation**, click **Reopen video**, then review the site prompt. Only you can approve disconnecting another device or browser. To end the run, use **Stop & save** on the original queue tab.
+- Check the player tab for prompts and resume playback there. The queue keeps the position and waits without reloading a paused player.
+- Expand **Run diagnostics** below the log. If Tampermonkey returns empty tab data after navigation, the queue checks up to eight times in total, with increasing delays. Keep the original tab open. Look for `tab-recovered` when the identity is confirmed.
+- After sleep, the queue checks the page and course before continuing. If recovery fails while the video is still playing, use **출석(종료)** in the original player and check progress. If the heartbeat has stopped, check progress in e-Class, close the old worker, use **Force reset** and scan again.
+
 ### Attendance and completion
 
 Recorded study time triggers the platform exit action. The queue rechecks video progress after the next video or before leaving the course. If media fails, the page may remain open. Only the platform can confirm attendance.
@@ -177,7 +219,7 @@ Requires Python 3 and Node.js. From the repository root:
 
 ```sh
 KY_UPDATE_BASE= python3 work/userscript/build.py
-node --test work/userscript/test.mjs work/extension/test/*.test.mjs
+node --test work/userscript/test.mjs work/userscript/*.test.mjs work/extension/test/*.test.mjs
 ```
 
 An empty `KY_UPDATE_BASE` produces a clean script with no automatic update URL. To use your own update endpoint, copy `work/userscript/local.config.example.json` to `local.config.json` and set `updateBase`. Only use an endpoint you trust.
@@ -261,6 +303,27 @@ Tampermonkey는 설정한 주기에 따라 확인하며 GitHub 캐시로 인해 
 
 사이드바의 **사용 안내** 페이지에 더 자세한 단계와 자주 묻는 질문이 있습니다.
 
+**화면 켜짐 유지**
+
+**대기열 실행 중 화면 켜짐 유지**는 기본으로 켜져 있습니다. 대기열을 시작한 탭이나 재생 탭 중 하나를 화면에 띄우고 **이 탭에서 화면 켜짐 유지 중**이 표시되는지 확인하세요. 일시 정지, 버퍼링, 영상 로딩 실패 후 대기 또는 저장 중에도 화면 켜짐 유지를 요청합니다. 일시 정지된 영상은 직접 재생을 재개하세요.
+
+탭이 다시 보이면 화면 켜짐 유지를 다시 요청합니다. 대기열이 끝나거나 강제 초기화하거나 옵션을 끄면 해제됩니다. 화면을 켜 두면 배터리 소모가 늘어납니다. 두 탭이 모두 숨겨지거나 창을 최소화하거나 노트북 덮개를 닫으면 컴퓨터가 절전 모드로 전환될 수 있습니다. 시스템의 절전 정책이 우선하며 스크립트는 전원 설정을 변경하지 않습니다. [브라우저 화면 켜짐 유지 조건](https://developer.mozilla.org/en-US/docs/Web/API/Screen_Wake_Lock_API)
+
+**자리를 비우기 전에**
+
+새 대기열은 **자리 비움 중에도 계속 진행**이 기본으로 켜져 있습니다. 시작 전에 끌 수 있습니다. 일반 강의 확인창을 자동으로 승인하려면 실행할 때마다 **이번 작업 창에서만 자동 확인**을 별도로 선택하세요.
+
+- 일반 재생 안내를 자동 승인하지 않으면 30초 동안 직접 처리할 수 있습니다. 응답이 없거나 영상이 열리지 않으면 다른 영상을 먼저 재생합니다. 강좌를 떠나기 전 목록을 다시 읽고 아직 수강할 수 있는 미완료 영상만 한 번 더 시도합니다.
+- 다른 기기에서 시청 중이라고 표시되면 1분, 3분, 5분씩 차례로 기다린 뒤 같은 영상을 다시 엽니다. 패널에 다음 시도 시각이 표시됩니다. 계속 충돌하면 사용자의 결정을 기다리며 다른 기기를 자동으로 연결 해제하지 않습니다.
+- 로그인, 본인 인증, 알 수 없는 안내는 직접 처리하세요. 재생 화면의 차시나 영상 번호가 다르면 대기열이 멈추고 화면을 그대로 둡니다. 일시 정지와 **중지 및 저장**은 그대로 사용할 수 있습니다.
+
+**재생이 일시 정지되거나 종료 후 대기열이 멈출 때**
+
+- 작업 탭에 **확인 대기 중**이 표시되면 해당 영상에서 기다립니다. **확인 대기 중**으로 표시된 작업 탭으로 돌아가 **영상 다시 열기**를 누르고 안내를 직접 확인하세요. 다른 기기나 브라우저의 연결 해제는 직접 결정하세요. 종료하려면 관리 탭에서 **중지 및 저장**을 누르세요.
+- 작업 탭에서 안내를 확인하고 직접 재생을 재개하세요. 일시 정지 중에는 재생 위치를 유지하며 플레이어를 새로고침하지 않습니다.
+- 실행 기록 아래의 **실행 진단**을 펼치세요. 페이지 전환 후 작업 탭 정보가 비어 있으면 간격을 늘리며 처음을 포함해 최대 8번 확인합니다. 기존 탭을 열어 두세요. 작업 탭을 다시 확인하면 `tab-recovered`가 표시됩니다.
+- 절전 모드에서 돌아오면 현재 페이지와 강좌를 확인한 후 진행합니다. 복구되지 않고 영상이 재생 중이라면 원래 창에서 **출석(종료)** 을 누르고 진도를 확인하세요. 작업 탭이 응답하지 않는다는 메시지가 뜨면 e-Class 진도를 확인하고 기존 작업 탭을 닫은 다음 **강제 초기화**를 누르고 강좌를 다시 읽으세요.
+
 ### 출석과 완료 판정
 
 플랫폼에 표시된 학습 시간에 따라 정상 종료를 요청합니다. 다음 영상 종료 후 또는 강좌 전환 전에 각 영상의 진도를 다시 확인합니다. 미디어 오류 시 페이지가 열려 있을 수 있으며 실제 출석은 플랫폼 기록을 따릅니다.
@@ -273,7 +336,7 @@ Python 3와 Node.js가 필요합니다. 저장소 루트에서:
 
 ```sh
 KY_UPDATE_BASE= python3 work/userscript/build.py
-node --test work/userscript/test.mjs work/extension/test/*.test.mjs
+node --test work/userscript/test.mjs work/userscript/*.test.mjs work/extension/test/*.test.mjs
 ```
 
 `KY_UPDATE_BASE`를 비우면 자동 업데이트 주소가 없는 깨끗한 스크립트가 생성됩니다. 직접 만든 업데이트 주소를 쓰려면 `work/userscript/local.config.example.json`을 `local.config.json`으로 복사하고 `updateBase`를 설정하세요. 신뢰하는 주소만 사용하세요.
