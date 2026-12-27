@@ -1,6 +1,7 @@
 // Only new playback runs opt into this policy. Old runs keep their original behavior.
 const KY_DEVICE_DELAYS=[60000,180000,300000];
 const KY_OPEN_GRACE=30000;
+const KY_OPEN_RENDER_MS=20000;
 const kyUnattended=r=>r?.unattended===true&&r.task==='play'&&r.status==='running';
 const kyRetryable=x=>!!x&&!x.retried&&(x.status==='incomplete'||x.status==='deferred');
 function kyOpeningGuard(r){
@@ -9,18 +10,21 @@ function kyOpeningGuard(r){
     live.status==='running'&&live.phase==='opening'&&!live.waitingAt&&!kyStopRequested(live)&&
     live.courseKey===courseKey&&live.lessonId===lessonId&&live.unitId===unitId&&
     live.changedAt===changedAt&&live.openPrompt?.at===openPrompt?.at&&
-    live.openPrompt?.kind===openPrompt?.kind;
+    live.openPrompt?.kind===openPrompt?.kind&&live.openPrompt?.loadingUntil===openPrompt?.loadingUntil;
 }
-function kyOpeningUnit(r){
-  if(!kySameDetail(r)||r.lessonExpired)return null;
+function kyOpeningSnapshot(r){
+  if(!kySameDetail(r)||r.lessonExpired||!/^\d+$/.test(r.unitId)||r.before?.id!==r.unitId)return null;
   try{
     const page=readLmsPage();
     assertCourseScope(page.courseKey,r);
     if(page.kind!=='detail'||page.courseKey!==r.courseKey||page.lessonId!==r.lessonId)return null;
+    if(!page.units.length)return {loading:true};
     const matches=page.units.filter(u=>u.id===r.unitId);
-    return matches.length===1?matches[0]:null;
+    if(matches.length!==1)return null;
+    return matches[0].percent==null?{loading:true}:{unit:matches[0]};
   }catch{return null;}
 }
+function kyOpeningUnit(r){return kyOpeningSnapshot(r)?.unit||null;}
 // A notification of a competing session is never permission to disconnect it.
 // Recognize only the exact message. Combined security or unknown prompts remain manual.
 function kyScheduleOpening(s,kind,text,info){
@@ -41,14 +45,29 @@ function kyScheduleOpening(s,kind,text,info){
 }
 function kyHoldOpening(s){
   const r=s.run,guard=kyOpeningGuard(r);
-  r.openPrompt={at:Date.now(),kind:r.openPrompt?.kind||'unknown'};
+  r.openPrompt={at:Date.now(),kind:r.openPrompt?.kind==='loading'?'unknown':r.openPrompt?.kind||'unknown'};
   r.lastAlive=Date.now();
   kyLog(r,kyT('retryChanged'));kySave(s,{guard});
+}
+// During an AJAX refresh the verified detail can temporarily contain no
+// buttons or an empty progress badge. Keep the original decision and deadline
+// across ticks and reloads. Never use the previous percentage to take action.
+function kyWaitOpening(s,reload=false){
+  const r=s.run,guard=kyOpeningGuard(r),now=Date.now(),p=r.openPrompt;
+  if(r.manualOpen){kyHoldOpening(s);return;}
+  if(p?.loadingUntil){
+    if(now-r.lastAlive>=5000){r.lastAlive=now;kySave(s,{guard});}
+    return;
+  }
+  r.openPrompt={...(p||{at:now,kind:'loading',reload}),loadingUntil:now+KY_OPEN_RENDER_MS,
+    loadingTarget:kyResultKey(r),loadingAt:r.changedAt};
+  r.lastAlive=now;kyLog(r,kyT('openingLoading'));kySave(s,{guard});
 }
 function kyDeferOpen(s,reason,reload=false){
   const r=s.run;
   if(!kyUnattended(r)||r.phase!=='opening'||!kyOwn(r)||kyStopRequested(r)||r.waitingAt)return;
-  const guard=kyOpeningGuard(r),unit=kyOpeningUnit(r);
+  const guard=kyOpeningGuard(r),snapshot=kyOpeningSnapshot(r),unit=snapshot?.unit;
+  if(snapshot?.loading){kyWaitOpening(s,reload);return;}
   if(!unit||!Number.isFinite(unit.percent)||unit.percent<0||unit.percent>100){
     kyHoldOpening(s);return;
   }
@@ -87,16 +106,28 @@ function kyDispatchOpen(r){
 function kyScheduledOpening(s,now){
   const r=s.run,p=r.openPrompt;
   if(!kyUnattended(r)||!p)return false;
+  if(p.loadingUntil){
+    if(now>=p.loadingUntil||r.manualOpen||p.loadingTarget!==kyResultKey(r)||p.loadingAt!==r.changedAt){
+      kyHoldOpening(s);return true;
+    }
+    if(p.kind==='loading'){kyDeferOpen(s,'deferTimeout',p.reload);return true;}
+  }
   const due=p.kind==='device'&&p.retryAt&&now>=p.retryAt;
   const ordinary=p.kind==='routine'&&p.deferAt;
   if(due||(ordinary&&kyEnabled(r))){
-    if(!kyRetryOpen(true)){
-      if(kyOpeningUnit(r)?.percent===100)kyDeferOpen(s,'deferTimeout');
-      else kyHoldOpening(s);
-    }
+    const snapshot=kyOpeningSnapshot(r);
+    if(snapshot?.loading)kyWaitOpening(s);
+    else if(snapshot?.unit?.percent===100)kyDeferOpen(s,'deferTimeout');
+    else if(!snapshot?.unit||!kyRetryOpen(true))kyHoldOpening(s);
     return true;
   }
   if(ordinary&&now>=p.deferAt){kyDeferOpen(s,'deferPrompt');return true;}
+  if(ordinary&&p.loadingUntil){
+    // Authorization was revoked before the original deferral became due.
+    const guard=kyOpeningGuard(r);
+    r.openPrompt={kind:p.kind,at:p.at,deferAt:p.deferAt};
+    r.lastAlive=now;kySave(s,{guard});return true;
+  }
   return false;
 }
 function kyFinishDeferred(r,courseKey){

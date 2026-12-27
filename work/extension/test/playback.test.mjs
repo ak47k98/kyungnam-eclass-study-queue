@@ -182,17 +182,21 @@ function simulatePlayer(t,visibility='visible'){
     play(){this.plays++;this.paused=false;return Promise.resolve();}
     pause(){this.paused=true;}
   }
-  let media=new Media();
-  const inner={querySelector:()=>null,querySelectorAll:s=>s==='video'?[media]:[]};
-  const frame={contentDocument:inner,contentWindow:{location:{reload(){reloads++;}}}};
+  const makeDoc=()=>{
+    const doc={media:new Media(),querySelector:()=>null,querySelectorAll:s=>s==='video'?[doc.media]:[]};
+    doc.media.ownerDocument=doc;
+    return doc;
+  };
+  const frame={contentDocument:makeDoc(),contentWindow:{location:{reload(){reloads++;}}}};
   globalThis.document={visibilityState:visibility,querySelector:s=>s==='#contentViewer'?frame:null,querySelectorAll:()=>[]};
   globalThis.chrome={runtime:{sendMessage:async m=>calls.push(m)}};
   globalThis.Date=class extends original.Date{static now(){return now;}};
   globalThis.setInterval=f=>{tick=f;return 123;};globalThis.clearInterval=()=>{};
   t.after(()=>{globalThis.__kyQueueController?.stop();delete globalThis.__kyQueueController;Object.assign(globalThis,original);});
   installPlaybackController({token:'simulation',unitId:'101',rate:1,startedAt:now});
-  return {media,calls,get reloads(){return reloads;},advance(seconds){now+=seconds*1000;return tick();},
-    replace(){media.isConnected=false;media=new Media();return media;}};
+  return {media:frame.contentDocument.media,calls,get reloads(){return reloads;},advance(seconds){now+=seconds*1000;return tick();},
+    replace(){const doc=frame.contentDocument;doc.media.isConnected=false;doc.media=new Media();doc.media.ownerDocument=doc;return doc.media;},
+    replaceDocument(){frame.contentDocument=makeDoc();return frame.contentDocument.media;}};
 }
 
 for(const [visibility,duration,threshold] of [['visible',60,45],['hidden',100,90]]){
@@ -262,4 +266,57 @@ test('the queue can detect a missed pause before the first media timer on wake',
   assert.equal(p.calls.at(-1).mediaState,'paused');assert.equal(p.calls.at(-1).mediaTime,12);
   assert.equal(p.media.plays,1);assert.equal(p.reloads,0);
   p.media.ended=true;assert.equal(controller.syncPaused(),false);
+});
+
+test('frame navigation ignores old media callbacks before the next timer and plays its replacement once',async t=>{
+  const p=simulatePlayer(t),controller=globalThis.__kyQueueController,old=p.media;
+  const next=p.replaceDocument(),count=p.calls.length;
+  assert.equal(old.isConnected,true);
+  assert.notEqual(old.ownerDocument,next.ownerDocument);
+  old.pause();old.dispatchEvent(new Event('pause'));old.dispatchEvent(new Event('timeupdate'));
+  assert.equal(controller.syncPaused(),false);
+  old.dispatchEvent(new Event('ended'));old.dispatchEvent(new Event('error'));
+  assert.equal(p.calls.length,count);
+  next.currentTime=42;
+  controller.refreshMedia();
+  assert.equal(next.plays,1);assert.equal(p.calls.at(-1).mediaTime,42);
+  await p.advance(2);
+  assert.equal(next.plays,1);assert.equal(p.reloads,0);
+  assert.ok(p.calls.every(m=>m.type==='MEDIA_TICK'));
+});
+
+test('frame navigation preserves a pause already observed in the previous document',async t=>{
+  const p=simulatePlayer(t);
+  p.media.pause();p.media.dispatchEvent(new Event('pause'));
+  const next=p.replaceDocument();
+  next.paused=false; // The host player auto-started while loading.
+  await p.advance(351);
+  assert.equal(next.paused,true);assert.equal(next.plays,0);
+  assert.equal(p.calls.at(-1).mediaState,'paused');
+  await next.play();next.dispatchEvent(new Event('playing'));
+  assert.equal(p.calls.at(-1).mediaState,'playing');
+  await p.advance(2);assert.equal(next.plays,1);assert.equal(p.reloads,0);
+});
+
+test('an old frame play rejection cannot reload or stop the new player',async t=>{
+  const p=simulatePlayer(t);
+  let reject;
+  p.media.play=()=>new Promise((_,fail)=>{reject=fail;});
+  await p.advance(46); // The controller has an outstanding play retry.
+  const next=p.replaceDocument(),count=p.calls.length;
+  reject(Object.assign(new Error('old document'),{name:'NotSupportedError'}));
+  await Promise.resolve();
+  assert.equal(p.reloads,0);assert.equal(p.calls.length,count);
+  await p.advance(2);assert.equal(next.plays,1);
+});
+
+test('an explicit media refresh and the next timer keep one play, pause and end sequence',async t=>{
+  const p=simulatePlayer(t),controller=globalThis.__kyQueueController;
+  p.media.currentTime=35;controller.refreshMedia();
+  assert.equal(p.calls.at(-1).mediaTime,35);assert.equal(p.media.plays,1);
+  p.media.pause();controller.refreshMedia();
+  assert.equal(p.calls.at(-1).mediaState,'paused');
+  await p.advance(351);assert.equal(p.media.plays,1);assert.equal(p.reloads,0);
+  p.media.ended=true;controller.refreshMedia();await p.advance(2);
+  assert.equal(p.calls.filter(m=>m.type==='MEDIA_ENDED').length,1);
 });

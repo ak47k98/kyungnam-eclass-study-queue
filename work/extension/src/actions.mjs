@@ -56,6 +56,20 @@ export function installPlaybackController(config) {
   const idleLimit=()=>(typeof document!=='undefined'&&document.visibilityState==='hidden')?90000:45000;
   const send=(type,extra={})=>chrome.runtime.sendMessage({type,token:config.token,unitId:config.unitId,...extra}).catch(()=>{});
   let paused=!!config.paused,buffering=false,lastEvent='init';
+  // A video can stay connected to its old document after an iframe navigates.
+  // Recheck the frame chain before using events, promises or state from it.
+  const mediaDocuments=[];
+  const currentMedia=source=>{
+    if(stopped||!source?.isConnected||source!==video)return false;
+    let doc=document;
+    try{
+      for(const expected of mediaDocuments){
+        doc=doc.querySelector('#contentViewer')?.contentDocument;
+        if(doc!==expected)return false;
+      }
+      return true;
+    }catch{return false;}
+  };
   const secondsSince=at=>Math.max(0,Math.floor((Date.now()-at)/1000));
   const position=()=>Number.isFinite(video?.currentTime)?video.currentTime:null;
   const diagnostics=()=>{
@@ -86,7 +100,7 @@ export function installPlaybackController(config) {
     return changed;
   };
   const onMediaState=event=>{
-    if(stopped||event.target!==video||video.error)return;
+    if(!currentMedia(event.target)||video.error)return;
     if(video.ended){ended();return;}
     lastEvent=event.type;
     syncPause();
@@ -94,8 +108,8 @@ export function installPlaybackController(config) {
     if(!paused&&['waiting','stalled'].includes(event.type))buffering=true;
     report('MEDIA_TICK');
   };
-  const onProgress=()=>{
-    if(stopped||!video||video.error)return;
+  const onProgress=event=>{
+    if(!currentMedia(event.target)||video.error)return;
     if(video.ended){ended();return;}
     const changed=syncPause();
     if(!paused&&position()!==null&&video.currentTime>lastTime+.05){
@@ -112,7 +126,7 @@ export function installPlaybackController(config) {
     target.pause();
   };
   const cleanup=()=>{if(stopped)return;stopped=true;clearInterval(timer);unhook(video);};
-  const resetPosition=()=>{if(!stopped&&!paused&&Number.isFinite(video.duration)&&(config.replay||video.ended||video.currentTime>=video.duration-.25))video.currentTime=0;};
+  const resetPosition=event=>{if(currentMedia(event?.target??video)&&!paused&&Number.isFinite(video.duration)&&(config.replay||video.ended||video.currentTime>=video.duration-.25))video.currentTime=0;};
   const recover=(kind,details)=>{
     const frame=document.querySelector('#contentViewer');
     if(kind==='stall'?stallRetries>=1:loadRetries>=2)return false;
@@ -137,7 +151,7 @@ export function installPlaybackController(config) {
     return true;
   };
   const failed=(error,source)=>{
-    if(stopped||(source&&source!==video))return;
+    if(stopped||(source&&!currentMedia(source)))return;
     // A pause can reject an outstanding play() promise before the pause event.
     if(source&&error.name==='AbortError'&&source.paused&&!source.error){
       if(source.ended){ended();return;}
@@ -157,11 +171,12 @@ export function installPlaybackController(config) {
     }
     report('MEDIA_ERROR',{...details,mediaState:'error',message:error.message});cleanup();
   };
-  const ended=()=>{
-    if(stopped)return;
+  const ended=event=>{
+    if(!currentMedia(event?.target??video))return;
     lastEvent='ended';report('MEDIA_ENDED',{ended:true,mediaState:'ended'});cleanup();
   };
   const mediaError=event=>{
+    if(!currentMedia(event.target))return;
     lastEvent='error';
     failed(Object.assign(new Error('播放器报告媒体错误；重试后仍无法加载。'),{mediaLoad:true}),event?.target);
   };
@@ -179,17 +194,27 @@ export function installPlaybackController(config) {
     const all=Array.from(doc.querySelectorAll('video')).filter(v=>v.isConnected);
     if(all.length===1)return all[0];if(all.length>1)throw new Error('播放器存在多个媒体元素。');
     const frame=doc.querySelector('#contentViewer');
-    if(frame){let inner;try{inner=frame.contentDocument;}catch{throw new Error('播放器跨域，当前权限无法控制。');}if(inner)return locate(inner);}
+    if(frame){
+      let inner;
+      try{inner=frame.contentDocument;}catch{throw new Error('播放器跨域，当前权限无法控制。');}
+      if(inner){mediaDocuments.push(inner);return locate(inner);}
+    }
     return null;
   };
-  const tick=async()=>{
+  const tick=()=>{
     if(stopped||busy)return;busy=true;
     try{
-      if(video&&!video.isConnected){
+      if(video&&!currentMedia(video)){
         unhook(video);video=null;ready=false;rateWrites=0;lastTime=-1;lastSentAt=0;loadStarted=lastMove=Date.now();
+        lastEvent='waiting';report('MEDIA_TICK');
       }
       if(!video){
-        video=locate(document);
+        mediaDocuments.length=0;
+        const candidate=locate(document);
+        // An iframe can change between the queue and media timers. Validate
+        // the current target before touching the replacement element.
+        if(candidate&&config.canAttach&&!config.canAttach())return;
+        video=candidate;
         if(!video){
           if(paused){report('MEDIA_TICK');return;}
           if(Date.now()-loadStarted>idleLimit())throw Object.assign(new Error(secondsSince(loadStarted)+' 秒内未加载媒体。'),{mediaLoad:true});
@@ -206,6 +231,7 @@ export function installPlaybackController(config) {
         ready=true;lastMove=Date.now();
         // A replaced player inherits a paused session until playback resumes.
         if(!paused)requestPlay(video);
+        else if(!video.paused)video.pause();
       }
       if(!video||stopped)return;
       if(video.ended){ended();return;}
@@ -236,9 +262,9 @@ export function installPlaybackController(config) {
   // After a suspended tab wakes, the queue timer can precede both the pause
   // event and this controller's next tick. Check the element before acting.
   const syncPaused=()=>{
-    if(stopped||!video?.isConnected||video.error||video.ended||!video.paused)return false;
+    if(!currentMedia(video)||video.error||video.ended||!video.paused)return false;
     syncPause();report('MEDIA_TICK');return true;
   };
-  globalThis.__kyQueueController={token:config.token,stop:cleanup,syncPaused};
+  globalThis.__kyQueueController={token:config.token,stop:cleanup,syncPaused,refreshMedia:tick};
   timer=setInterval(tick,2000);tick();return {installed:true};
 }

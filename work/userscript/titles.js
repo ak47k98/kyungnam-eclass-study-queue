@@ -1,4 +1,8 @@
 const kyWords={
+  listLoading:['正在等待页面加载列表。','Waiting for the list to load.','목록을 불러오는 중입니다.'],
+  listDeferred:['暂时读不到视频列表，切课前会再检查这节课。','Video list unavailable. The queue will check this lesson again before leaving the course.','영상 목록을 읽지 못했습니다. 강좌를 떠나기 전에 이 차시를 다시 확인합니다.'],
+  'prompt.loading':['正在读取视频信息','Loading video details','영상 정보 확인 중'],
+  openingLoading:['视频信息还在加载，最多等待 20 秒。','Waiting up to 20 seconds for video details.','영상 정보를 불러올 때까지 최대 20초 기다립니다.'],
   tabRetry:['正在重新确认工作页身份，请保留原标签页。','Rechecking the worker tab. Keep the original tab open.','작업 탭을 다시 확인하고 있습니다. 기존 탭을 열어 두세요.'],
   tabPlayerMissing:['尚未确认播放页身份。视频可能仍在播放，请勿重复开课。如未恢复，请在原播放器使用「출석(종료)」正常退出并核对进度。','The player tab is unverified. The video may still be playing. Avoid opening it twice. If the queue does not recover, use 출석(종료) in the original player and check progress.','재생 탭을 확인하지 못했습니다. 영상이 재생 중일 수 있으니 중복으로 열지 마세요. 복구되지 않으면 원래 창에서 출석(종료)을 누르고 진도를 확인하세요.'],
   wrongVideo:['播放器的课时或视频编号与队列不符，已停止操作。请核对工作页。','The lesson or video ID differs from the queue. Check the worker tab before restarting.','재생 중인 차시 또는 영상 번호가 대기열과 달라 중지했습니다. 작업 탭을 확인하세요.'],

@@ -7,10 +7,10 @@ export function chooseLesson(page,run){
 }
 // 完成导向：只要求能确认“这是哪个单元、进度是多少”。出勤时间徽章缺失
 // 不再阻塞整个课时；无法解析的单元跳过，其余单元照常播放。
+export const kyReadableUnit=u=>/^\d+$/.test(u.id||'')&&Number.isFinite(u.percent)&&u.percent>=0&&u.percent<=100;
 export function chooseUnit(units){
   if(!units.length)throw new Error('视频单元列表尚未加载。');
-  const valid=u=>/^\d+$/.test(u.id||'')&&Number.isFinite(u.percent)&&u.percent>=0&&u.percent<=100;
-  return units.find(u=>valid(u)&&u.percent<100)||null;
+  return units.find(u=>kyReadableUnit(u)&&u.percent<100)||null;
 }
 // 缺少保存前快照或保存后徽章时不猜测“完成”；把缺失字段当作“无法核实”，
 // 而不是当作 0 参与比较（旧逻辑会误报“进度倒退”）。

@@ -114,7 +114,7 @@ function kyMountPanel(){
     if(!kyOwn(r))kyTranslate(courses);
     const consent=running&&r.task==='play'?kyEnabled(r):kyOptIn;
     const unattended=running?r.unattended===true:p.unattended!==false;
-    const sig=[unattended,r?.openPrompt?.kind,r?.openPrompt?.retryAt,r?.openPrompt?.deferAt,!!kyOwn(r),p.wakeLock,kyWakeStatus,kyTabNotice,r?.paused,r?.mediaInfo?.mediaState,r?.interrupted,consent,kyTitleRev,p.translate,KY_VERSION,kyLang,p.mode,p.rate,kySelected,r?.status,r?.phase,r?.message,r?.actualRate,Math.floor((Number(r?.mediaTime)||0)/5),r?.mediaDuration,r?.lastMediaTick?1:0,r?.logs?.length,lastLog?.at,lastLog?.text,r?.courseKey,catalogSig].join('§');
+    const sig=[unattended,r?.openPrompt?.kind,r?.openPrompt?.loadingUntil,r?.openPrompt?.retryAt,r?.openPrompt?.deferAt,!!kyOwn(r),p.wakeLock,kyWakeStatus,kyTabNotice,r?.paused,r?.mediaInfo?.mediaState,r?.interrupted,consent,kyTitleRev,p.translate,KY_VERSION,kyLang,p.mode,p.rate,kySelected,r?.status,r?.phase,r?.message,r?.actualRate,Math.floor((Number(r?.mediaTime)||0)/5),r?.mediaDuration,r?.lastMediaTick?1:0,r?.logs?.length,lastLog?.at,lastLog?.text,r?.courseKey,catalogSig].join('§');
     const nextOutcomes=JSON.stringify([r?.token,!!r?.openPrompt,r?.issues,r?.results]);
     if(sig===kyRenderSig&&nextOutcomes===outcomeSig)return;
     outcomeSig=nextOutcomes;
@@ -147,11 +147,16 @@ function kyMountPanel(){
     const showPrompt=pendingOpen&&(isWorker||r.token===kyChildToken||r.token===kyTab.kyManagerToken);
     const retryAt=pendingOpen&&r.openPrompt.retryAt;
     const scheduledAt=retryAt||(pendingOpen&&r.openPrompt.deferAt);
-    const label=scheduledAt?(retryAt?'waitingRetry':'waitingDefer'):'pendingLabel';
+    const loading=pendingOpen&&!!r.openPrompt.loadingUntil;
+    const label=loading?'prompt.loading':scheduledAt?(retryAt?'waitingRetry':'waitingDefer'):'pendingLabel';
     indicatePrompt(showPrompt&&isWorker&&label);
     $('ky-open-prompt').hidden=!showPrompt;
-    $('ky-retry-open').hidden=!showPrompt||!isWorker;
-    if(pendingOpen){
+    $('ky-retry-open').hidden=!showPrompt||!isWorker||loading;
+    if(loading){
+      runMessage=kyT('openingLoading');
+      $('ky-prompt-heading').textContent=[kyT(label),r.before?.title].filter(Boolean).join(' · ');
+      $('ky-prompt-note').textContent=runMessage;
+    }else if(pendingOpen){
       const category=kyT('prompt.'+r.openPrompt.kind);
       const time=scheduledAt&&new Date(scheduledAt).toLocaleTimeString(kyLangTag(),{
         hour:'2-digit',minute:'2-digit',second:'2-digit',hourCycle:'h23'

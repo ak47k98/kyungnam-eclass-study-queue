@@ -7,7 +7,7 @@ import {randomUUID} from 'node:crypto';
 const file=new URL('../../outputs/kyungnam-study-queue.user.js',import.meta.url);
 const bundle=readFileSync(file,'utf8');
 const testBundle=bundle.replace(/kyBoot\(\);\s*\}\)\(\);\s*$/,
-  `const nativeExit=saveAndExit;globalThis.testApi={theme:kyResolvedTheme,restoreExit:()=>{saveAndExit=nativeExit;},start:kyStart,advance:kyAdvance,media:kyMedia,stop:kyStop,watchdog:kyParentWatchdog,retryOpen:kyRetryOpen,
+  `const nativeExit=saveAndExit,nativePlayback=installPlaybackController;globalThis.testApi={restorePlayback(){installPlaybackController=nativePlayback;},theme:kyResolvedTheme,restoreExit:()=>{saveAndExit=nativeExit;},start:kyStart,advance:kyAdvance,media:kyMedia,stop:kyStop,watchdog:kyParentWatchdog,retryOpen:kyRetryOpen,
     diagnosis:()=>({detail:kyTitleDetail,status:kyTitleStatus}),translate:kyTranslate,title:kyDisplayTitle,meta:kyLessonMeta,lessonGroups:kyLessonGroups,lang:{set:kySetLang,loc:kyLoc,t:kyT},ui:KY_UI,
     poll:()=>{const s=kyLoad();return kyPollAttendance(s,s.run,true);},parseUnit:kyParseUnitFragment,
     commit:kySave,reset:kyForceReset,setup(p){readLmsPage=()=>p;clickCourseCard=(key)=>testCommands.push(['course',key]);clickVideoUnit=(id,expired)=>testCommands.push(['unit',id,expired]);saveAndExit=()=>testCommands.push(['save']);installPlaybackController=c=>{globalThis.__kyQueueController={token:c.token,stop(){}};testCommands.push(['player',c]);};kyMountPanel=()=>{};},courseClick:fn=>{clickCourseCard=fn;},boot:kyBoot};\n})();`);
@@ -1510,4 +1510,195 @@ test('a manager tab with stale worker fields never starts the player',()=>{
   f.player.boot();f.wake(2000);
   assert.deepEqual(f.actions(),[]);
   assert.equal(f.run().phase,'opening');
+});
+
+// Slow pages and timer ordering must be tested against the shipped userscript.
+function slowQueue(global=false){
+  const h=createHarness(),tab={},courseUrl=origin+'/ilos/cls/st/submain/submain_form.acl';
+  let now=Date.now();
+  h.values.set('kyungnam-queue-settings',{mode:global?'global':'current',rate:1,unattended:true});
+  const page=(snapshot,url)=>{
+    const p=h.page(snapshot,url,tab);
+    p.context.Date=class extends Date{static now(){return now;}};
+    return p;
+  };
+  const manager=h.page(course(),courseUrl);manager.api.start();
+  return {h,courseUrl,manager,page,initial:h.opened[0].url,run:()=>h.state.run,
+    units:()=>h.commands.filter(c=>c[0]==='unit').map(c=>c[1]),
+    tick(p,ms){now+=ms;p?.api.advance();}};
+}
+
+test('a slow portal does not discard the queue before its course cards appear',()=>{
+  const {h,page,initial,run,tick}=slowQueue(true);
+  const snapshot={kind:'home',courses:[]},home=page(snapshot,initial);
+  home.boot();tick(home,12000);assert.equal(run().status,'running');assert.deepEqual(h.commands,[]);
+  snapshot.courses.push({key,allowed:true});tick(home,2000);tick(home,1000);
+  assert.deepEqual(structuredClone(h.commands),[['course',key]]);
+});
+
+test('a portal that stays empty terminates without clicks',()=>{
+  const {h,page,initial,run,tick}=slowQueue(true);
+  const home=page({kind:'home',courses:[]},initial);home.boot();
+  for(let i=0;i<35&&run().status==='running';i++)tick(home,2000);
+  assert.equal(run().status,'error');assert.deepEqual(h.commands,[]);
+});
+
+test('a course list that renders twice gets a new wait on each visit',async()=>{
+  const {page,initial,run,tick,courseUrl,units}=slowQueue();
+  const loading=()=>({kind:'course-detail',courseKey:key,lessons:[]});
+  const a=loading(),list=page(a,initial);list.boot();
+  Object.assign(a,course());tick(list,2000);
+  const complete=detail(100);tick(null,32000);page(complete,lesson.url).boot();
+  assert.equal(run().phase,'confirm-lesson');
+  const b=loading(),again=page(b,courseUrl);again.boot();
+  assert.equal(run().status,'running');assert.deepEqual(run().issues,[]);
+  Object.assign(b,course(true));tick(again,3000);await flush();
+  assert.equal(run().status,'complete');assert.deepEqual(units(),[]);
+});
+
+for(const delay of [16000,70000]){
+  test('lesson render budget starts on arrival after '+delay+' ms and survives one timer freeze',()=>{
+    const {page,initial,run,tick,units}=slowQueue();
+    page(course(),initial).boot();tick(null,delay);
+    const snapshot={...detail(0),units:[]},p=page(snapshot,lesson.url);p.boot();
+    assert.deepEqual(run().issues,[]);assert.equal(run().phase,'detail');
+    tick(p,70000);assert.equal(run().phase,'detail');
+    snapshot.units=detail(0).units;tick(p,2000);tick(p,2000);
+    assert.deepEqual(units(),['101']);assert.equal(run().phase,'opening');
+  });
+}
+
+for(const final of ['readable','empty','expired','complete','stopped']){
+  test('a lesson with no unit data gets at most one fresh visit after other lessons, '+final,()=>{
+    const {page,initial,run,tick,units,courseUrl,manager}=slowQueue();
+    const list=course(),second={...lesson,id:'9000002',url:lesson.url.slice(0,-1)+'2'};
+    list.lessons.push(second);page(list,initial).boot();
+    const blank=()=>({...detail(0),units:[]});
+    const first=page(blank(),lesson.url);first.boot();
+    for(let i=0;i<20&&run().phase==='detail';i++)tick(first,2000);
+    assert.equal(run().phase,'course');page(list,courseUrl).boot();
+    assert.equal(run().lessonId,second.id);
+    page({...detail(100),lessonId:second.id},second.url).boot();
+    second.videoCompletion='complete';page(list,courseUrl).boot();
+    assert.equal(run().secondPass,true);
+    if(final==='expired')list.lessons[0].expired=true;
+    if(final==='complete')list.lessons[0].videoCompletion='complete';
+    if(final==='stopped')manager.api.stop();
+    page(list,courseUrl).boot();
+    if(final==='readable'||final==='empty'){
+      assert.equal(run().phase,'detail');
+      const retry=page(final==='empty'?blank():detail(0),lesson.url);retry.boot();
+      if(final==='readable'){assert.deepEqual(units(),['101']);assert.deepEqual(run().issues,[]);return;}
+      for(let i=0;i<20&&run().phase==='detail';i++)tick(retry,2000);
+      page(list,courseUrl).boot();
+    }
+    assert.deepEqual(units(),[]);
+    assert.equal(run().status,final==='stopped'?'stopped':final==='empty'?'partial':'complete');
+  });
+}
+
+for(const final of ['remaining','done','unreadable','duplicate','mismatch']){
+  test('a failed review needs fresh unambiguous progress before a retry, '+final,async()=>{
+    const {h,worker,tab}=playingFixture();
+    useAttendance(worker,readyUnit());await worker.api.poll();
+    returnWithFreshDocument(h,detail(60),lesson.url,tab);
+    const url=origin+'/ilos/cls/st/submain/submain_form.acl';
+    const check=h.page(course(),url,tab);
+    check.context.__kyAttendanceReader=()=>{if(final==='mismatch')return readyUnit('102');throw Error('transient');};
+    check.boot();await flush();assert.equal(h.state.run.secondPass,true);
+    h.page(course(),url,tab).boot();
+    if(final==='mismatch'){assert.equal(h.state.run.status,'partial');return;}
+    assert.equal(h.state.run.phase,'detail');
+    const snapshot=detail(final==='done'?100:final==='unreadable'?null:60);
+    if(final==='duplicate')snapshot.units.push({...snapshot.units[0],percent:100});
+    h.page(snapshot,lesson.url,tab).boot();
+    const result=Object.values(h.state.run.results)[0];
+    assert.equal(h.commands.filter(c=>c[0]==='unit').length,final==='remaining'?2:1);
+    assert.equal(result.status,final==='remaining'?'retrying':final==='done'?'done':'unknown');
+  });
+}
+
+test('an incomplete response body cannot permanently hold the polling lock',async()=>{
+  const {worker,h,saves}=playingFixture();
+  const timers=[],ctx=worker.context;
+  delete ctx.__kyAttendanceReader;
+  ctx.setTimeout=(fn,ms)=>{timers.push({fn,ms});return timers.length;};
+  ctx.fetch=async()=>({ok:true,text:()=>new Promise(()=>{})});
+  const poll=worker.api.poll();await flush();
+  timers.find(t=>t.ms===10000).fn();await flush();
+  assert.equal(h.state.run.attendanceErrors,1);await poll;
+  useAttendance(worker,readyUnit());await worker.api.poll();assert.equal(saves(),1);
+});
+
+for(const state of ['moving','paused','ended']){
+  test('the first queue tick after sleep rechecks the actual controller before timing out, '+state,async()=>{
+    const {page,initial,run,tick}=slowQueue();
+    page(course(),initial).boot();page(detail(0),lesson.url).boot();
+    const player=page({kind:'player',courseKey:key},origin+'/ilos/cls/st/online/online_learning_form.acl');
+    const video=Object.assign(new EventTarget(),{paused:true,ended:false,currentTime:10,duration:2400,
+      readyState:4,isConnected:true,plays:0,
+      play(){this.plays++;this.paused=false;return Promise.resolve();},pause(){this.paused=true;}});
+    player.context.document={visibilityState:'hidden',querySelector:()=>null,querySelectorAll:s=>s==='video'?[video]:[]};
+    player.api.restorePlayback();player.boot();assert.equal(run().mediaTime,10);
+    video.currentTime=state==='ended'?2400:22;
+    video.paused=state!=='moving';video.ended=state==='ended';
+    tick(player,351000);await flush();
+    assert.equal(run().mediaTime,video.currentTime);
+    assert.equal(run().phase,state==='ended'?'attendance-wait':'playing');
+    assert.equal(run().mediaEnded,state==='ended');assert.equal(run().paused,state==='paused');
+    assert.equal(video.plays,1);assert.equal(video.paused,state!=='moving');
+  });
+}
+
+for(const changed of ['course','lesson','video','stop','blocked','ambiguous','same']){
+  test('replacement video checks the current queue before first play, '+changed,()=>{
+    const {page,initial,run,tick,manager}=slowQueue();
+    page(course(),initial).boot();page(detail(0),lesson.url).boot();
+    const snapshot={kind:'player',courseKey:key,lessonId:lesson.id,unitId:'101'};
+    const player=page(snapshot,origin+'/ilos/cls/st/online/online_learning_form.acl');
+    const make=()=>Object.assign(new EventTarget(),{paused:true,ended:false,currentTime:10,duration:2400,
+      readyState:4,isConnected:true,plays:0,
+      play(){this.plays++;this.paused=false;return Promise.resolve();},pause(){this.paused=true;}});
+    const mediaDoc=v=>({querySelector:()=>null,querySelectorAll:s=>s==='video'?[v]:[]});
+    const old=make(),next=make(),frame={contentDocument:mediaDoc(old)};
+    player.context.document={visibilityState:'hidden',querySelector:s=>s==='#contentViewer'?frame:null,querySelectorAll:()=>[]};
+    player.api.restorePlayback();player.boot();assert.equal(old.plays,1);
+    frame.contentDocument=mediaDoc(next);
+    if(changed==='course')snapshot.courseKey='OTHER';
+    if(changed==='lesson')snapshot.lessonId='9000002';
+    if(changed==='video')snapshot.unitId='102';
+    if(changed==='blocked')snapshot.blockedReason='not available';
+    if(changed==='ambiguous')snapshot.identityConflict=true;
+    if(changed==='stop')manager.api.stop();
+    tick(null,351000);
+    player.context.__kyQueueController.refreshMedia();
+    assert.equal(next.plays,changed==='same'?1:0);
+    if(changed!=='same')assert.equal(next.muted,undefined);
+    if(changed==='stop')assert.equal(run().status,'stopping');
+    if(changed==='same'){tick(player,1000);assert.equal(run().phase,'playing');}
+  });
+}
+
+test('a late matching player supersedes a missing detail only for the scheduled video',()=>{
+  for(const unit of ['101','102']){
+    const {page,initial,run,tick,h}=slowQueue();
+    page(course(),initial).boot();
+    const data=detail(0),p=page(data,lesson.url);p.boot();
+    data.units=[];tick(p,46000);
+    assert.equal(run().openPrompt?.kind,'loading');
+    const late=page({kind:'player',courseKey:key,lessonId:lesson.id,unitId:unit},origin+'/ilos/cls/st/online/online_learning_form.acl');
+    late.boot();
+    assert.equal(run().openPrompt,undefined);
+    assert.equal(run().status,unit==='101'?'running':'error');
+    assert.equal(h.commands.filter(c=>c[0]==='player').length,unit==='101'?1:0);
+  }
+});
+
+test('stopping during a missing list beats the next render even when details become available',()=>{
+  const {page,initial,manager,run,tick,units}=slowQueue();
+  page(course(),initial).boot();
+  const data={...detail(0),units:[]},p=page(data,lesson.url);
+  p.boot();assert.ok(run().renderWait);manager.api.stop();
+  data.units=detail(0).units;tick(p,2000);
+  assert.equal(run().status,'stopped');assert.deepEqual(units(),[]);
 });

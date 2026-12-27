@@ -1,6 +1,10 @@
 // Per-document guards. A URL (or a duplicated tab) cannot restore a missing owner.
 const KY_TRACE='kyungnam-queue-diagnostics';
 const KY_RECHECK_MS=15000;
+const KY_TAB_DELAYS=[1500,1500,3000,6000,12000,24000,30000];
+const KY_OBSERVER_GAP_MS=90000;
+const KY_WAKE_RECHECK_MS=KY_TAB_DELAYS.reduce((total,ms)=>total+ms,KY_RECHECK_MS);
+let kyObserverWakeAt=0;
 let kyChildToken=null,kyProbe=null,kyReloadAt=0,kyFirstAdvance=true,kyLastAdvance=0,kyTabNotice='';
 const kyActive=r=>!!r&&['running','stopping'].includes(r.status);
 const kyReturning=r=>!!r&&(r.needsSaveRefresh||r.phase==='verify'||r.phase==='stopping-save');
@@ -83,10 +87,18 @@ function kyObserve(r,limit){
     x.phase===r.phase&&x.lastAlive===r.lastAlive&&x.needsSaveRefresh===r.needsSaveRefresh&&!x.waitingAt;
   if(!unchanged(kyProbe)){
     kyProbe={token:r.token,ownerId:r.ownerId,status:r.status,phase:r.phase,
-      lastAlive:r.lastAlive,needsSaveRefresh:r.needsSaveRefresh,at:now};
-    kyTrace('heartbeat-late',r);return;
+      lastAlive:r.lastAlive,needsSaveRefresh:r.needsSaveRefresh,at:now,wakeUntil:0};
+    kyTrace('heartbeat-late',r);
   }
-  if(now-kyProbe.at<KY_RECHECK_MS)return;
+  // Only this observer's own scheduling gap justifies extra time. The deadline
+  // is fixed for this heartbeat, even across another suspension. No worker
+  // heartbeat or queue state is written on the strength of an unverified tab.
+  if(!kyProbe.wakeUntil&&kyObserverWakeAt-r.lastAlive>=KY_OBSERVER_GAP_MS&&
+     now-kyObserverWakeAt<KY_WAKE_RECHECK_MS&&r.ownerId&&kyUnattended(r)&&!kyStopRequested(r)){
+    kyProbe.wakeUntil=kyObserverWakeAt+KY_WAKE_RECHECK_MS;
+    kyTrace('heartbeat-wake',r);
+  }
+  if(now-kyProbe.at<KY_RECHECK_MS||(now<kyProbe.wakeUntil&&!kyStopRequested(r)))return;
   const s=kyLoad(),live=s.run;
   if(!unchanged(live)||kyOwn(live)||Date.now()-live.lastAlive<=limit)return;
   kyProbe=null;
@@ -130,7 +142,6 @@ function kySetupUI(){
 }
 // Re-read transiently empty tab metadata after navigation. A DOM match only
 // permits another read. It never supplies an owner or extends the heartbeat.
-const KY_TAB_DELAYS=[1500,1500,3000,6000,12000,24000,30000];
 let kyPageAway=false;
 function kyExpectedArrival(r){
   if(!kyActive(r)||!r.ownerId||!r.token)return false;
@@ -155,8 +166,18 @@ function kyBoot(){
   const setup=()=>{
     if(initialized)return;
     initialized=true;
-    setInterval(()=>{if(!kyPageAway&&accepted)kyAdvance();},2000);
-    setInterval(()=>{if(!kyPageAway)kyParentWatchdog();},5000);
+    // These two timers can resume in either order. A stale worker heartbeat
+    // alone cannot establish that the observing document also slept.
+    let lastTick=Date.now();
+    const tick=fn=>()=>{
+      if(kyPageAway)return;
+      const now=Date.now();
+      if(now-lastTick>=KY_OBSERVER_GAP_MS)kyObserverWakeAt=now;
+      lastTick=now;
+      fn();
+    };
+    setInterval(tick(()=>{if(accepted)kyAdvance();}),2000);
+    setInterval(tick(kyParentWatchdog),5000);
     kySetupUI();
   };
   function finish(){

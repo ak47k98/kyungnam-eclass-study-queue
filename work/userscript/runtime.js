@@ -5,6 +5,7 @@ const kyLessonUrl=id=>KY_ORIGIN+'/ilos/cls/st/activity/activity_form.acl?m=lectu
 const KY_STORE='kyungnam-queue-v3';
 const KY_STOP='kyungnam-queue-stop-request';
 const KY_SAVE_RETURN_LIMIT=2;
+const KY_LIST_WAIT_MS=20000;
 const KY_ATT_POLL_MS=30000;
 // 出勤等待的预算按“还差多少出勤时间”计算：媒体用倍速提前播完后，平台仍按
 // 会话真实时间累计；固定 15 分钟会把长视频在第 15 分钟误杀。
@@ -43,8 +44,28 @@ function kyFail(state,error){
   else kyCloseWorker();
 }
 function kyNavigate(state,url,phase){
+  delete state.run.renderWait;
   state.run.phase=phase;state.run.changedAt=Date.now();
   if(kySave(state)&&state.run.status==='running')location.assign(url);
+}
+// Start the budget when the destination is first seen empty, independently of
+// navigation time. Coalesced browser timers get one extra chance to see the DOM.
+function kyWaitForRows(state,now){
+  const r=state.run;
+  if(!kyUnattended(r))return false;
+  let w=r.renderWait;
+  if(!w||w.phase!==r.phase||w.changedAt!==r.changedAt){
+    w=r.renderWait={phase:r.phase,changedAt:r.changedAt,since:now,last:now};
+    kyTrace('list-wait',r);
+    kyLog(r,kyT('listLoading'));
+  }else if(!w.resumed&&now-w.last>KY_LIST_WAIT_MS){
+    w.since=now;w.resumed=true;
+    kyTrace('list-wake',r);
+  }
+  if(now-w.since>=KY_LIST_WAIT_MS)return false;
+  w.last=r.lastAlive=now;
+  kySave(state);
+  return true;
 }
 function kyResetAttendance(r){
   r.saveReturnAttempts=0;r.saveReturnErrorAt=0;
@@ -74,7 +95,7 @@ function kyNextCourse(state){
   }
   r.courseKey=r.courseKeys[r.courseIndex];kyNavigate(state,KY_HOME,'home-next');
 }
-function kyIssue(state,text){const r=state.run;r.issues.push({courseKey:r.courseKey,lessonId:r.lessonId,message:text});r.ignored.push(r.lessonId);kyLog(r,text);kyNavigate(state,KY_COURSE,'course');}
+function kyIssue(state,text,extra={}){const r=state.run;r.issues.push({courseKey:r.courseKey,lessonId:r.lessonId,message:text,...extra});r.ignored.push(r.lessonId);kyLog(r,text);kyNavigate(state,KY_COURSE,'course');}
 function kyCourseIssue(state,text){const r=state.run;r.issues.push({courseKey:r.courseKey,lessonId:null,navigation:true,message:text});kyLog(r,text);kySave(state);kyNextCourse(state);}
 function kyHasNonRegularCourses(){try{return typeof document!=='undefined'&&!!document.querySelector('#nr_card_list .nr_item');}catch(e){return false;}}
 function kySeconds(text){const p=String(text||'').match(/\d+(?::\d+){1,2}/)?.[0];return p?p.split(':').map(Number).reduce((s,n)=>s*60+n,0):null;}
@@ -113,7 +134,9 @@ async function kyReadAttendance(r){
       credentials:'same-origin',cache:'no-store',headers:{'X-Requested-With':'XMLHttpRequest'},signal:ac?.signal
     }),timeout]);
     if(!res||!res.ok)throw new Error('出勤状态请求失败 '+(res?res.status:''));
-    const unit=kyParseUnitFragment(await res.text(),r.unitId);
+    // fetch() can finish when only the response headers have arrived.
+    // Keep the same deadline while reading the body, even without abort support.
+    const unit=kyParseUnitFragment(await Promise.race([res.text(),timeout]),r.unitId);
     if(!unit||(!Number.isFinite(unit.percent)&&!Number.isFinite(unit.studiedSeconds)))throw new Error('出勤片段缺少当前单元状态。');
     return unit;
   }finally{clearTimeout(timer);}
@@ -161,6 +184,18 @@ function kyAssertPlayer(r,page=readLmsPage()){
     r.interrupted=true;kyTrace('player-mismatch',r);
     throw new Error(kyT('wrongVideo'));
   }
+}
+function kyMediaGuard({token,courseKey,lessonId,unitId}){
+  return ()=>{
+    try{
+      const live=kyLoad().run;
+      if(!kyOwn(live)||live.token!==token||live.status!=='running'||live.phase!=='playing'||
+         live.courseKey!==courseKey||live.lessonId!==lessonId||live.unitId!==unitId||
+         live.waitingAt||kyStopRequested(live))return false;
+      const page=readLmsPage();
+      return page.kind==='player'&&page.courseKey===courseKey&&!page.blockedReason&&!kyWrongVideo(page,live);
+    }catch{return false;}
+  };
 }
 function kyExitForVerify(state,r,message){
   if(!r||r.status!=='running'||r.attendanceExitStarted||!kyOwn(r))return;
@@ -407,6 +442,9 @@ function kyAdvance(){
       }else{r.status='stopped';kyLog(r,'工作窗口已停止；未处于视频保存阶段。');}
       kySave(state);kyCloseWorker();return;
     }
+    // A delayed navigation can finish while the original detail is still loading.
+    if(r.openPrompt?.kind==='loading'&&r.phase==='opening'&&kyPageName()==='player'&&
+      r.openPrompt.loadingTarget===kyResultKey(r)&&r.openPrompt.loadingAt===r.changedAt)delete r.openPrompt;
     if(r.openPrompt&&r.phase==='opening'){
       // Only an explicitly scheduled, scoped action can advance a held opening.
       if(!kySameDetail(r)){
@@ -434,7 +472,10 @@ function kyAdvance(){
       // Grant one fresh render window after suspension, only on the expected page.
       // Persist the marker so repeated document restarts cannot extend this phase.
       const resumed=r.wakePhase===r.phase&&r.wakeAt===r.changedAt;
-      if(resumed||(kyLastAdvance&&now-kyLastAdvance<=phaseLimit)||!kyExpectedLanding(r,page))
+      const waiting=r.renderWait;
+      const loadingGap=kyUnattended(r)&&waiting?.phase===r.phase&&waiting.changedAt===r.changedAt&&
+        !waiting.resumed&&now-waiting.last>KY_LIST_WAIT_MS;
+      if(resumed||(!loadingGap&&kyLastAdvance&&now-kyLastAdvance<=phaseLimit)||!kyExpectedLanding(r,page))
         throw new Error('页面切换或保存超过 '+Math.round(phaseLimit/1000)+' 秒，未确认完成。');
       kyTrace(r.phase==='verify'?'return-wake':'navigation-wake',r);
       r.wakePhase=r.phase;r.wakeAt=r.changedAt=r.lastAlive=now;
@@ -453,6 +494,8 @@ function kyAdvance(){
       throw new Error('视频课时身份不一致。');
     }
     if(page.kind==='home'){
+      if(kyPageName()==='home'&&r.mode==='global'&&['home-initial','home-next'].includes(r.phase)&&
+        !page.courses.some(c=>c.allowed&&(r.phase==='home-initial'||c.key===r.courseKey))&&kyWaitForRows(state,now))return;
       if(r.phase==='home-initial'){
         const allowed=page.courses.filter(c=>c.allowed);if(!allowed.length)throw new Error('门户首页没有发现课程入口。');
         r.courseKeys=[...new Set(allowed.map(c=>c.key))];r.courseIndex=0;r.courseKey=r.courseKeys[0];
@@ -465,7 +508,9 @@ function kyAdvance(){
         else{r.lastAlive=now;kySave(state);}
         return;
       }else if(r.phase!=='home-next')return;
-      assertCourseScope(r.courseKey,r);r.phase='course';r.changedAt=now;r.courseClickAt=now;r.courseDetailAt=0;kySave(state);
+      delete r.renderWait;
+      assertCourseScope(r.courseKey,r);r.phase='course';r.changedAt=now;r.courseClickAt=now;r.courseDetailAt=0;
+      if(!kySave(state)||r.status!=='running')return;
       try{clickCourseCard(r.courseKey);}catch(e){kyCourseIssue(state,'进入课程失败：首页没有找到课程入口。');}
       return;
     }
@@ -475,6 +520,8 @@ function kyAdvance(){
     }
     if(page.kind==='course-list'){
       if(!['course','confirm-lesson'].includes(r.phase))return;
+      if(r.phase==='confirm-lesson'&&!page.lessons.some(l=>l.id===r.lessonId)&&kyWaitForRows(state,now))return;
+      r.courseDetailAt=0;delete r.renderWait;
       state.catalog[page.courseKey]={...state.catalog[page.courseKey],...page,key:page.courseKey};
       if(r.phase==='confirm-lesson'){
         const l=page.lessons.find(x=>x.id===r.lessonId);if(!r.ignored.includes(r.lessonId))r.ignored.push(r.lessonId);
@@ -494,8 +541,13 @@ function kyAdvance(){
         if(!issue.noCheck||issue.courseKey!==r.courseKey)return true;
         const l=page.lessons.find(x=>x.id===issue.lessonId);
         if(l?.videoCompletion==='complete')return false;
+        if(issue.readRetry&&l?.expired&&r.skipExpired){
+          issue.expired=true;issue.message='已过期，按设置跳过';delete issue.noCheck;delete issue.readRetry;
+          return true;
+        }
         if(!r.secondPass||r.phase!=='course'||!l?.available||l.expired||l.videoCompletion!=='incomplete')return true;
-        const retry=Object.values(r.results||{}).some(x=>x.courseKey===r.courseKey&&x.lessonId===l.id&&kyRetryable(x));
+        const retry=issue.readRetry||Object.values(r.results||{}).some(x=>x.courseKey===r.courseKey&&x.lessonId===l.id&&
+          (kyRetryable(x)||kyCanRecheck(r,x)));
         if(!retry)return true;
         r.ignored=r.ignored.filter(id=>id!==l.id);
         return false;
@@ -512,20 +564,26 @@ function kyAdvance(){
       r.lessonId=l.id;r.lessonExpired=!!l.expired;r.repeats={};r.noProgress=0;kyLog(r,'准备课时：'+l.title+(l.expired?'（已过期，不保证补成）':''));kyNavigate(state,l.url,'detail');return;
     }
     if(page.kind==='course-detail'){
-      // 课程页没有视频课时列表（或仍在慢渲染）：宽限 10 秒后按课程级跳过。
       if(!['course','confirm-lesson'].includes(r.phase))return;
-      if(!r.courseDetailAt)r.courseDetailAt=now;
-      if(now-r.courseDetailAt<10000){r.lastAlive=now;kySave(state);return;}
+      if(kyUnattended(r)){
+        if(kyPageName()==='course'&&kyWaitForRows(state,now))return;
+      }else{
+        if(!r.courseDetailAt)r.courseDetailAt=now;
+        if(now-r.courseDetailAt<10000){r.lastAlive=now;kySave(state);return;}
+      }
       kyCourseIssue(state,'课程课时列表无法读取（可能没有视频课时），已跳过本课程。');return;
     }
     if(page.kind==='detail'){
       if(!['detail','verify'].includes(r.phase))return;
       if(page.lessonId!==r.lessonId)throw new Error('视频课时身份不一致。');
-      if(!page.units.length){
-        if(now-r.changedAt<15000)return;
+      if(!page.units.length||(kyUnattended(r)&&!page.units.some(kyReadableUnit))){
+        if(kyUnattended(r)?kyWaitForRows(state,now):now-r.changedAt<15000)return;
         if(r.phase==='verify')kyPending(r);
-        kyIssue(state,kyT('unknown'));return;
+        if(kyUnattended(r)&&!r.secondPass)kyIssue(state,kyT('listDeferred'),{noCheck:true,readRetry:true});
+        else kyIssue(state,kyT('unknown'));
+        return;
       }
+      delete r.renderWait;
       if(r.phase==='verify'){
         r.saveReturnErrorAt=0;r.saveReturnAttempts=0;
         kyPending(r);r.phase='detail';kyLog(r,kyT('pending')+' · '+r.unitId);
@@ -534,6 +592,10 @@ function kyAdvance(){
       if(r.secondPass){
         for(const u of page.units){
           const x=r.results?.[kyResultKey(r,u.id)];
+          if(kyCanRecheck(r,x)&&kyReadableUnit(u)&&page.units.filter(v=>v.id===u.id).length===1){
+            x.status=u.percent===100?'done':'incomplete';delete x.readFailed;
+            kyTrace('review-recovered',r);
+          }
           if((x?.status==='incomplete'||x?.status==='deferred')&&u.percent===100){x.status='done';delete x.message;}
         }
       }
@@ -582,8 +644,10 @@ function kyAdvance(){
         kyLog(r,kyLoc(page.blockedReason)+' 正常结束后保留未完成状态，继续下一节。');kySave(state);saveAndExit();return;
       }
       if(r.phase==='opening'||(r.phase==='playing'&&globalThis.__kyQueueController?.token!==r.token)){
-        r.phase='playing';r.changedAt=now;r.actualRate=null;r.lastMediaTick=null;kyLog(r,r.paused?kyT('mediaPaused'):'等待真实媒体；仅通过正常播放累计时长。');kySave(state);
-        installPlaybackController({token:r.token,unitId:r.unitId,rate:r.rate,paused:!!r.paused,replay:r.repeats[r.unitId]>1,startedAt:now});return;
+        r.phase='playing';r.changedAt=now;r.actualRate=null;r.lastMediaTick=null;kyLog(r,r.paused?kyT('mediaPaused'):'等待真实媒体；仅通过正常播放累计时长。');
+        if(!kySave(state)||r.status!=='running')return;
+        installPlaybackController({token:r.token,unitId:r.unitId,rate:r.rate,paused:!!r.paused,replay:r.repeats[r.unitId]>1,
+          startedAt:now,canAttach:kyMediaGuard(r)});return;
       }
       if(r.phase==='playing'&&!r.paused&&globalThis.__kyQueueController?.syncPaused?.())return;
       if(r.phase==='playing'&&r.paused){
@@ -592,6 +656,16 @@ function kyAdvance(){
       }
       const mediaLimit=kyGrace(120000,240000);
       if(r.phase==='playing'&&now-(r.lastMediaTick||r.changedAt)>mediaLimit){
+        // After sleep the queue timer can run before the media timer. Let the
+        // actual controller sample the video before deciding it has gone silent.
+        const controller=globalThis.__kyQueueController;
+        if(controller?.token===r.token&&typeof controller.refreshMedia==='function'){
+          controller.refreshMedia();
+          const live=kyLoad().run;
+          if(!kyOwn(live)||live.token!==r.token||live.status!=='running'||live.phase!=='playing'||
+            live.courseKey!==r.courseKey||live.lessonId!==r.lessonId||live.unitId!==r.unitId||
+            live.paused||live.waitingAt||kyStopRequested(live)||live.lastMediaTick!==r.lastMediaTick)return;
+        }
         const played=Number.isFinite(r.mediaTime)&&r.mediaTime>=5;
         r.phase='attendance-wait';r.mediaEnded=false;r.changedAt=now;
         r.attendanceWaitStartedAt=now;r.attendanceLastProgressAt=now;

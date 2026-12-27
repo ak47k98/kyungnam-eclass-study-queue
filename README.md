@@ -79,6 +79,8 @@ https://raw.githubusercontent.com/ak47k98/kyungnam-eclass-study-queue/main/outpu
 
 新播放队列默认开启 **无人看守时优先继续**。可以在开始前关闭。若希望自动处理已识别的普通课程确认框，请另行勾选 **自动确认工作页弹窗（仅本轮）**。此授权每轮重新选择。
 
+- 列表暂时为空时，先等 20 秒。课时的视频列表仍未加载，或核验进度时请求失败，队列会先处理其他课时。切课前会复查仍可学习且未打勾的课时。补播前会核对视频编号和最新进度。
+- 浏览器从休眠中恢复时，队列会先读取播放器的当前位置。若播放器在同一页重新加载，已确认的暂停状态会保留。
 - 打开视频时遇到未授权的普通确认，脚本会留出 30 秒供你处理。若没有答复，先播放其他视频。打开失败或一直停留在详情页的视频也会暂缓。离开本课程前会重新读取列表，只对仍可播放且未完成的视频补试一次。
 - 平台明确提示其他设备正在观看时，脚本依次等待 1、3、5 分钟后尝试重新打开原视频，面板显示下次重试时间。三次后仍冲突就等你决定。脚本不会自动断开其他设备。
 - 登录、身份验证和未知提示仍需手动处理。播放器提供的课时或视频编号与队列冲突时，脚本会停止并保留页面。手动暂停和“停止并保存”照常生效。
@@ -196,6 +198,8 @@ The script requests a new lock when the tab becomes visible again. It releases t
 
 **Keep going when unattended** is on by default for new playback runs. You can turn it off before starting. To accept recognized routine prompts, separately enable **Auto-confirm worker dialogs this run** for each run.
 
+- The queue waits 20 seconds for an empty list to load. If a video list remains empty or a progress check fails, other lessons go first. Before leaving the course, the queue revisits eligible lessons that still lack a checkmark. It checks the video ID and current progress before replaying.
+- When the browser wakes up, the queue checks the current playback position. If the embedded player reloads, the queue respects an existing pause.
 - The queue gives you 30 seconds to respond to a routine playback prompt if automatic confirmation is off. It sets aside unanswered videos and failed or stalled openings, then plays the other videos first. Before leaving the course it checks the list and retries eligible unfinished videos once.
 - If e-Class reports playback on another device, the queue waits 1, then 3, then 5 minutes between attempts to reopen the same video. The panel shows the next retry time. If the conflict persists, the queue waits for your decision. It never disconnects another device automatically.
 - Handle sign-in, verification and unknown prompts yourself. If the player reports a conflicting lesson or video ID, the queue stops and leaves the page open. Pause and **Stop & save** still work.
@@ -313,6 +317,8 @@ Tampermonkey는 설정한 주기에 따라 확인하며 GitHub 캐시로 인해 
 
 새 대기열은 **자리 비움 중에도 계속 진행**이 기본으로 켜져 있습니다. 시작 전에 끌 수 있습니다. 일반 강의 확인창을 자동으로 승인하려면 실행할 때마다 **이번 작업 창에서만 자동 확인**을 별도로 선택하세요.
 
+- 목록이 비어 있으면 20초 동안 기다립니다. 영상 목록을 읽지 못하거나 진도 조회에 실패하면 다른 차시부터 진행합니다. 강좌를 떠나기 전에 수강 가능하고 완료 표시가 없는 차시를 다시 확인합니다. 재생 전에 영상 번호와 최신 진도를 확인합니다.
+- 절전 모드에서 돌아오면 재생 위치를 먼저 확인합니다. 페이지 안에서 재생기가 다시 로드되어도 기존 일시 정지 상태를 유지합니다.
 - 일반 재생 안내를 자동 승인하지 않으면 30초 동안 직접 처리할 수 있습니다. 응답이 없거나 영상이 열리지 않으면 다른 영상을 먼저 재생합니다. 강좌를 떠나기 전 목록을 다시 읽고 아직 수강할 수 있는 미완료 영상만 한 번 더 시도합니다.
 - 다른 기기에서 시청 중이라고 표시되면 1분, 3분, 5분씩 차례로 기다린 뒤 같은 영상을 다시 엽니다. 패널에 다음 시도 시각이 표시됩니다. 계속 충돌하면 사용자의 결정을 기다리며 다른 기기를 자동으로 연결 해제하지 않습니다.
 - 로그인, 본인 인증, 알 수 없는 안내는 직접 처리하세요. 재생 화면의 차시나 영상 번호가 다르면 대기열이 멈추고 화면을 그대로 둡니다. 일시 정지와 **중지 및 저장**은 그대로 사용할 수 있습니다.

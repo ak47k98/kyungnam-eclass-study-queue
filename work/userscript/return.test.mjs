@@ -164,6 +164,58 @@ for(const first of ['advance','watchdog']){
   });
 }
 
+for(const availableAfter of [18000,70000]){
+  test('a suspended manager allows tab identity to recover after '+availableAfter+'ms without extending the heartbeat',async()=>{
+    const h=await exited(),tab={},initial=structuredClone(h.run());
+    h.elapse(351000);h.parent.wake();
+    const worker=h.back({},tab);
+    for(let elapsed=500;elapsed<=78000&&!h.events.length;elapsed+=500){
+      h.elapse(500);
+      if(elapsed===availableAfter)Object.assign(tab,h.ownerTab);
+      h.parent.wake();worker.wake();
+      if(elapsed<availableAfter)assert.deepEqual(h.run(),initial);
+    }
+    assert.deepEqual(h.events,['reload']);
+    assert.equal(h.trace().filter(event=>event==='heartbeat-wake').length,1);
+    assert.ok(h.trace().includes('tab-recovered'));
+    h.back();assertReviewed(h);h.finish();await flush();
+    assert.equal(h.run().status,'complete');
+  });
+}
+
+test('a second suspension cannot renew the same missing worker deadline',async()=>{
+  const h=await exited(),initial=structuredClone(h.run());
+  h.elapse(351000);h.parent.wake();
+  h.elapse(91000);h.parent.wake();
+  assert.deepEqual(h.run(),initial);
+  h.elapse(2000);h.parent.wake();
+  assert.equal(h.run().status,'error');
+  assert.equal(h.run().interrupted,true);
+  assert.equal(h.trace().filter(event=>event==='heartbeat-wake').length,1);
+  assert.deepEqual(h.events,[]);
+});
+
+test('a responsive manager keeps the ordinary 15 second recheck for a missing worker',async()=>{
+  const h=await exited();
+  for(let i=0;i<27;i++){h.elapse(5000);h.parent.wake();}
+  assert.equal(h.run().status,'running');
+  assert.ok(h.trace().includes('heartbeat-late'));
+  h.elapse(5000);h.parent.wake();
+  assert.equal(h.run().status,'error');
+  assert.equal(h.run().interrupted,true);
+  assert.equal(h.trace().includes('heartbeat-wake'),false);
+});
+
+test('unattended opt-out and a stop request do not wait for tab recovery after suspension',async()=>{
+  for(const patch of [{unattended:false},{status:'stopping'}]){
+    const h=await exited();Object.assign(h.run(),patch);
+    h.elapse(351000);h.parent.wake();
+    h.elapse(16000);h.parent.wake();
+    assert.equal(h.run().status,'error');
+    assert.equal(h.trace().includes('heartbeat-wake'),false);
+  }
+});
+
 test('a late GM_getTab callback cannot trigger navigation before authentication',async()=>{
   const h=await exited();
   const back=h.back({delay:true});
