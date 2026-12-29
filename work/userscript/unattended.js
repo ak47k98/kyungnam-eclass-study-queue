@@ -13,7 +13,7 @@ function kyOpeningGuard(r){
     live.openPrompt?.kind===openPrompt?.kind&&live.openPrompt?.loadingUntil===openPrompt?.loadingUntil;
 }
 function kyOpeningSnapshot(r){
-  if(!kySameDetail(r)||r.lessonExpired||!/^\d+$/.test(r.unitId)||r.before?.id!==r.unitId)return null;
+  if(!kySameDetail(r)||r.lessonExpired||kyPastDeadline(r,Date.now())||!/^\d+$/.test(r.unitId)||r.before?.id!==r.unitId)return null;
   try{
     const page=readLmsPage();
     assertCourseScope(page.courseKey,r);
@@ -94,7 +94,7 @@ function kyDispatchOpen(r){
   // Refresh only the existing worker's tab metadata before the document
   // changes. Never derive a missing worker identity from shared run data.
   try{GM_saveTab({...kyTab});}catch{kyTrace('tab-refresh-failed',r);}
-  if(!guard(kyLoad().run))return;
+  if(!guard(kyLoad().run)||kyPastDeadline(r,Date.now()))return;
   try{clickVideoUnit(r.unitId,r.lessonExpired);}
   catch(error){
     const current=kyLoad();

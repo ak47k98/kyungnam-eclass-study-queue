@@ -55,7 +55,7 @@ export function installPlaybackController(config) {
   let timer,video,stopped=false,lastTime=-1,lastMove=Date.now(),lastSentAt=0,rateWrites=0,ready=false,busy=false,loadRetries=0,stallNudges=0,stallRetries=0,loadStarted=config.startedAt,reloadingDocument=null;
   const idleLimit=()=>(typeof document!=='undefined'&&document.visibilityState==='hidden')?90000:45000;
   const send=(type,extra={})=>chrome.runtime.sendMessage({type,token:config.token,unitId:config.unitId,...extra}).catch(()=>{});
-  let paused=!!config.paused,buffering=false,lastEvent='init';
+  let paused=!!config.paused,buffering=false,lastEvent='init',resumeAttempt=null;
   // A video can stay connected to its old document after an iframe navigates.
   // Recheck the frame chain before using events, promises or state from it.
   const mediaDocuments=[];
@@ -75,7 +75,7 @@ export function installPlaybackController(config) {
   const diagnostics=()=>{
     const isEnded=!!video?.ended,isPaused=!!video?.paused||paused;
     return {
-      paused:isPaused,ended:isEnded,readyState:video?.readyState??null,errorCode:video?.error?.code??null,
+      paused:isPaused,ended:isEnded,seeking:!!video?.seeking,readyState:video?.readyState??null,errorCode:video?.error?.code??null,
       lastEvent,visibility:document.visibilityState||'visible',
       stalledSeconds:isPaused?0:secondsSince(video?lastMove:loadStarted),thresholdSeconds:idleLimit()/1000,
       mediaTime:position(),duration:Number.isFinite(video?.duration)?video.duration:null,
@@ -120,6 +120,7 @@ export function installPlaybackController(config) {
   const stateEvents=['pause','playing','waiting','stalled'];
   const unhook=target=>{
     if(!target)return;
+    resumeAttempt=null;
     for(const event of stateEvents)target.removeEventListener(event,onMediaState);
     target.removeEventListener('ended',ended);target.removeEventListener('error',mediaError);
     target.removeEventListener('timeupdate',onProgress);target.removeEventListener('loadedmetadata',resetPosition);
@@ -152,6 +153,14 @@ export function installPlaybackController(config) {
   };
   const failed=(error,source)=>{
     if(stopped||(source&&!currentMedia(source)))return;
+    // During a userscript pause, a failing source must not enter the normal
+    // load-error path, which can replace the frame and leave the lesson.
+    // Keep polling the same player so a repaired source or a manual Play
+    // still works. An explicit Stop can always use the platform's exit.
+    if(error.mediaLoad&&config.recovering&&(paused||config.recovering())){
+      lastEvent='error';paused=true;buffering=false;resetClock();
+      report('MEDIA_TICK',{paused:true,mediaState:'error'});return;
+    }
     // A pause can reject an outstanding play() promise before the pause event.
     if(source&&error.name==='AbortError'&&source.paused&&!source.error){
       if(source.ended){ended();return;}
@@ -230,6 +239,7 @@ export function installPlaybackController(config) {
         if(video.readyState>=1)resetPosition();else video.addEventListener('loadedmetadata',resetPosition,{once:true});
         ready=true;lastMove=Date.now();
         // A replaced player inherits a paused session until playback resumes.
+        if(config.recovering?.())paused=true;
         if(!paused)requestPlay(video);
         else if(!video.paused)video.pause();
       }
@@ -238,6 +248,12 @@ export function installPlaybackController(config) {
       // Poll too: a suspended tab may miss the event. Pauses never consume the stall budget.
       const changed=syncPause();
       if(paused){report('MEDIA_TICK');return;}
+      // A pending resume owns its own retry budget. Never let a delayed
+      // stall timer issue an extra play() or reload the paused frame.
+      if(config.recovering?.()){
+        if(video.currentTime>lastTime+.05){lastEvent='timeupdate';buffering=false;resetClock();}
+        report('MEDIA_TICK');return;
+      }
       if(video.readyState<1){
         if(Date.now()-loadStarted>idleLimit())throw Object.assign(new Error('视频元数据加载超时。'),{mediaLoad:true});
         if(changed)report('MEDIA_TICK');
@@ -265,6 +281,32 @@ export function installPlaybackController(config) {
     if(!currentMedia(video)||video.error||video.ended||!video.paused)return false;
     syncPause();report('MEDIA_TICK');return true;
   };
-  globalThis.__kyQueueController={token:config.token,stop:cleanup,syncPaused,refreshMedia:tick};
+  // Keep the element reference inside this controller. The shared queue
+  // contains only the attempt ID and media time, never a DOM node or URL.
+  const samplePause=()=>{
+    if(!ready||!currentMedia(video)||video.ended||video.error||video.seeking||
+       position()===null||config.canAttach&&!config.canAttach())return null;
+    const target=video,at=position();
+    return {paused:target.paused,at,resume(id,allowed,rejected){
+      if(!currentMedia(target)||target.error||target.ended||target.seeking||!target.paused||
+        position()!==at||(config.canAttach&&!config.canAttach())||!allowed())return false;
+      const request=resumeAttempt={id,target,at};
+      const fail=err=>{
+        if(request===resumeAttempt&&currentMedia(target)&&target.paused&&!target.ended)
+          rejected(err?.name||'Error');
+      };
+      try{Promise.resolve(target.play()).catch(fail);}catch(error){fail(error);}
+      return true;
+    }};
+  };
+  const cancelStuck=id=>{
+    const request=resumeAttempt;
+    if(!request||request.id!==id||!currentMedia(request.target)||video.error||video.ended||
+      video.seeking||position()===null||position()>request.at+.1||config.canAttach&&!config.canAttach())return;
+    resumeAttempt=null;
+    if(!video.paused)video.pause();
+    syncPause();report('MEDIA_TICK');
+  };
+  globalThis.__kyQueueController={token:config.token,stop:cleanup,syncPaused,refreshMedia:tick,samplePause,cancelStuck};
   timer=setInterval(tick,2000);tick();return {installed:true};
 }

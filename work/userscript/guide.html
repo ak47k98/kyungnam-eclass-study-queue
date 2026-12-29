@@ -1,0 +1,78 @@
+<div id="view-help" hidden>
+  <header class="ky-guide-head">
+    <div>
+      <p class="eyebrow" data-ky="help.eyebrow"></p>
+      <h1 data-ky="help.title"></h1>
+      <p class="subtitle" data-ky="help.subtitle"></p>
+    </div>
+    <button type="button" id="help-back" class="secondary" data-ky="help.back"></button>
+  </header>
+  <article class="help ky-guide">
+    <div class="ky-guide-paths">
+      <section>
+        <h2 data-ky="help.one"></h2>
+        <ol>
+          <li data-guide="whereOne"></li>
+          <li data-guide="choose"></li>
+          <li data-guide="start"></li>
+        </ol>
+      </section>
+      <section>
+        <h2 data-ky="help.all"></h2>
+        <ol>
+          <li data-guide="whereAll"></li>
+          <li data-guide="portal"></li>
+          <li data-guide="order"></li>
+        </ol>
+      </section>
+    </div>
+    <section class="ky-guide-preview">
+      <h2 data-ky="help.preview"></h2>
+      <p data-guide="scan"></p>
+    </section>
+    <section class="ky-guide-run">
+      <h2 data-ky="help.during"></h2>
+      <dl class="help-faq">
+        <dt data-ky="help.watch"></dt><dd data-guide="watchBody"></dd>
+        <dt data-ky="help.resume"></dt><dd data-guide="resumeBody"></dd>
+        <dt data-ky="help.stop"></dt><dd data-guide="stopBody"></dd>
+      </dl>
+    </section>
+    <div class="ky-guide-topics">
+      <details>
+        <summary data-ky="help.options"></summary>
+        <dl class="help-faq">
+          <dt data-ky="help.rate"></dt><dd data-guide="rateBody"></dd>
+          <dt data-ky="help.dialogs"></dt><dd data-guide="dialogsBody"></dd>
+          <dt data-ky="help.auto"></dt><dd data-guide="autoBody"></dd>
+          <dt data-ky="help.unattended"></dt><dd data-guide="unattendedBody"></dd>
+          <dt data-ky="help.wake"></dt><dd data-guide="wakeBody"></dd>
+          <dt data-ky="help.translate"></dt><dd data-guide="translateBody"></dd>
+        </dl>
+      </details>
+      <details>
+        <summary data-ky="help.results"></summary>
+        <dl class="help-faq">
+          <dt data-ky="help.counts"></dt><dd data-guide="countsBody"></dd>
+          <dt data-ky="help.dates"></dt><dd data-guide="datesBody"></dd>
+          <dt data-ky="help.pending"></dt><dd data-guide="pendingBody"></dd>
+          <dt data-ky="help.partial"></dt><dd data-guide="partialBody"></dd>
+        </dl>
+      </details>
+      <details>
+        <summary data-ky="help.trouble"></summary>
+        <dl class="help-faq">
+          <dt data-ky="help.empty"></dt><dd data-guide="emptyBody"></dd>
+          <dt data-ky="help.device"></dt><dd data-guide="deviceBody"></dd>
+          <dt data-ky="help.stuck"></dt><dd data-guide="stuckBody"></dd>
+          <dt data-ky="help.reset"></dt><dd data-guide="resetBody"></dd>
+        </dl>
+      </details>
+    </div>
+    <button type="button" id="help-back-bottom" class="secondary" data-ky="help.back"></button>
+  </article>
+</div>
+<div hidden id="ky-guide-marker">
+  <span role="status" id="ky-guide-status"></span>
+  <button type="button" class="secondary" id="ky-guide-return" data-ky="help.return"></button>
+</div>

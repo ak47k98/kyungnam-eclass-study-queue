@@ -11,7 +11,7 @@ const source=bundle.replace(/kyBoot\(\);\s*\}\)\(\);\s*$/,`
   readLmsPage=readSnapshot;
   kyMountPanel=()=>{};
   installPlaybackController=({token})=>{globalThis.__kyQueueController={token,stop(){}};};
-  globalThis.api={start:kyStart,stop:kyStop,advance:kyAdvance,
+  globalThis.api={start:kyStart,stop:kyStop,advance:kyAdvance,rank:()=>kyRank(kyLoad()),deadline:kyDeadline,
     poll(){const s=kyLoad();return kyPollAttendance(s,s.run,true);}};
   kyBoot();
 })();`);
@@ -25,13 +25,14 @@ const lesson=(id='901',units=['101'],extra={})=>({id,units,done:[],available:tru
 const unit=(id,percent)=>({id,title:'Video '+id,percent,studiedSeconds:percent,requiredSeconds:100});
 const flush=()=>new Promise(resolve=>setImmediate(resolve));
 
-function queue({courses={[A]:[lesson()]},action=()=> 'prompt',hidden=false,prefs={},readDetail=x=>x}={}){
+function queue({courses={[A]:[lesson()]},action=()=> 'prompt',hidden=false,prefs={},readDetail=x=>x,readCourse=x=>x,startAt=Date.now(),task='play',catalog={}}={}){
   const global=Object.keys(courses).length>1;
   const values=new Map([['kyungnam-queue-settings',{mode:global?'global':'current',rate:1,wakeLock:false,...prefs}]]);
   const meta={},visits=[],opens=[],answers=[],manual=[],saved=[],collisions=[];
   const run=()=>values.get('kyungnam-queue-v3')?.run;
   const results=()=>Object.values(run().results||{});
-  let now=Date.now(),key=A,next=null,worker;
+  values.set('kyungnam-queue-v3',{run:null,catalog});
+  let now=startAt,key=A,next=null,worker;
   function go(url){
     if(next)collisions.push([next,url]);
     next=url;
@@ -44,10 +45,10 @@ function queue({courses={[A]:[lesson()]},action=()=> 'prompt',hidden=false,prefs
     const item=courses[key].find(x=>x.id===id);
     const readSnapshot=()=>{
       if(base===home)return {kind:'home',courses:Object.keys(courses).map(key=>({key,allowed:true}))};
-      if(base===course)return {kind:'course-list',courseKey,lessons:courses[courseKey].map(l=>({
-        id:l.id,courseKey,title:'Lesson '+l.id,url:detail(l.id),available:l.available,expired:l.expired,
+      if(base===course)return readCourse({kind:'course-list',courseKey,lessons:courses[courseKey].map(l=>({
+        id:l.id,courseKey,title:'Lesson '+l.id,url:detail(l.id),available:l.available,expired:l.expired,deadline:l.deadline,
         videoCompletion:l.units.every(u=>l.done.includes(u))?'complete':'incomplete'
-      }))};
+      }))});
       if(base===player)return {kind:'player',courseKey};
       return readDetail({kind:'detail',courseKey,lessonId:id,units:item.units.map(u=>unit(u,item.done.includes(u)?100:0))});
     };
@@ -95,7 +96,7 @@ function queue({courses={[A]:[lesson()]},action=()=> 'prompt',hidden=false,prefs
     return context.api;
   }
   const manager=page(global?home:course,{});
-  manager.start();
+  manager.start(task);
   async function advance(ms=2000){
     now+=ms;
     if(next){
@@ -110,7 +111,7 @@ function queue({courses={[A]:[lesson()]},action=()=> 'prompt',hidden=false,prefs
     for(let i=0;i<100&&!done();i++)await advance();
     assert.ok(done(),'queue did not converge, phase '+run().phase+' opens '+opens.join(','));
   }
-  return {run,results,opens,answers,manual,saved,visits,advance,until,stop:manager.stop,
+  return {run,results,opens,answers,manual,saved,visits,advance,until,stop:manager.stop,rank:manager.rank,deadline:manager.deadline,
     refresh:()=>go(visits.at(-1)),authorize:on=>values.set('kyungnam-round-confirm',on?run().token:''),
     oldTick:()=>worker.advance(),
     now:()=>now,first:()=>until(()=>opens.length>0),
@@ -324,4 +325,113 @@ test('two full courses recover from mixed failures without duplicate saves or cr
   assert.deepEqual(h.answers,[false,false,false,false]);assert.deepEqual(h.manual,[]);
   assert.equal(h.results().length,40);assert.ok(h.results().every(x=>x.status==='done'));
   assert.equal(h.run().issues.length,2);assert.ok(h.run().issues.every(i=>i.expired));
+});
+
+const C='N0000B00002';
+const startAt=Date.parse('2026-12-27T14:00:00Z'); // Dec 27, 23:00 KST
+const dated=(id,deadline,extra={})=>lesson(id,['101'],{deadline,...extra});
+test('Korean deadlines do not depend on the computer time zone and handle midnight, noon and year boundaries',()=>{
+  const {deadline}=queue({startAt});
+  const samples=[
+    ['12월 28일 (월) 오전 12:00','2026-12-27T15:00:00Z'],
+    ['2026년 12월 28일(월) 오후 12:15','2026-12-28T03:15:00Z'],
+    ['2026.12.28. 23:59:00','2026-12-28T14:59:00Z'],
+    ['2026-12-29 9:15 pm','2026-12-29T12:15:00Z'],
+    ['12/29 09:30','2026-12-29T00:30:00Z'],
+    ['1월 1일 (금) 오후 11:59','2027-01-01T14:59:00Z'],
+    ['12월 28일','2026-12-28T15:00:00Z'],
+    ['2028년 2월 29일 오전 9:00','2028-02-29T00:00:00Z']
+  ];
+  for(const [raw,expected] of samples)assert.equal(deadline(raw),Date.parse(expected),raw);
+  for(const raw of ['','만료됨','D-3','미정','2026-02-29','12월 32일','2026-04-31 09:20','오후 9:30','2026-12-30 24:33','12월 27일 오후 13:20','12월 31일 10:67'])assert.equal(deadline(raw),null,raw);
+});
+test('one global Start scans all lists, interleaves individual lessons across courses, then plays unknown dates last',async()=>{
+  const seen=[],courses={
+    [A]:[dated('901','1월 1일 오후 1:00'),dated('902','12월 28일 오전 8:00'),dated('903','12월 28일 오전 1:00',{done:['101']})],
+    [B]:[dated('901','12월 30일 10:00'),dated('902','12월 27일 오후 10:59'),dated('903','12월 31일 11:00',{available:false})],
+    [C]:[dated('901','TBD'),dated('902','2026-12-28 09:15'),dated('903','만료됨',{expired:true})]
+  };
+  const h=queue({startAt,courses,readCourse:p=>{seen.push(p.courseKey);return p;},action:()=> 'play'});
+  await h.first();assert.deepEqual(seen.slice(0,3),[A,B,C]);assert.equal(h.opens.length,1);
+  assert.deepEqual(Array.from(h.rank(),l=>[l.courseKey,l.id]),[[A,'902'],[C,'902'],[B,'901'],[A,'901'],[C,'901']]);
+  await h.finish();
+  assert.deepEqual(h.opens,[A+'/902/101',C+'/902/101',B+'/901/101',A+'/901/101',C+'/901/101']);
+  assert.deepEqual(h.saved,h.opens);assert.ok(h.results().every(x=>x.status==='done'));
+  assert.equal(h.run().issues.filter(x=>x.expired).length,2);
+  assert.equal(h.run().issues.filter(x=>x.unavailable).length,1);
+});
+test('read-only global scan shows the same deadline preview without opening a lesson',async()=>{
+  const h=queue({startAt,task:'scan',courses:{[A]:[dated('901','12월 31일')],[B]:[dated('901','12월 28일')]}});
+  await h.finish();
+  assert.equal(h.run().status,'complete');assert.deepEqual(h.opens,[]);
+  assert.deepEqual(Array.from(h.rank(),l=>l.courseKey),[B,A]);
+});
+test('global playback rechecks the winner for changed dates and completion on arrival',async()=>{
+  const first=dated('901','12월 28일'),second=dated('902','12월 29일');
+  const h=queue({startAt,courses:{[A]:[first,second],[B]:[dated('901','12월 30일')]},action:()=> 'play'});
+  await h.until(()=>h.run().plan.stage==='play');
+  first.done.push('101');second.deadline='1월 5일';
+  await h.finish();
+  assert.deepEqual(h.opens,[B+'/901/101',A+'/902/101']);
+  assert.deepEqual(h.saved,h.opens);
+});
+test('a failed current scan never reuses last run’s cached lessons',async()=>{
+  const stale={...dated('999','12월 28일'),courseKey:A,videoCompletion:'incomplete'};
+  const h=queue({startAt,catalog:{[A]:{lessons:[stale]}},courses:{[A]:[lesson()],[B]:[lesson()]},
+    readCourse:p=>p.courseKey===A?{...p,kind:'course-detail',lessons:[]}:p,action:()=> 'play'});
+  await h.finish();assert.deepEqual(h.opens,[B+'/901/101']);assert.equal(h.run().status,'partial');
+  assert.equal(h.run().issues.filter(x=>x.navigation).length,1);
+});
+test('expired during global scan, stable ties, and no playback of past or unavailable items',async()=>{
+  const h=queue({startAt,courses:{
+    [A]:[dated('901','12월 27일 23:00:05'),dated('903','12월 31일'),dated('902','12월 31일')],
+    [B]:[dated('901','12월 31일'),dated('902','12월 27일 22:59')]
+  },action:()=> 'play'});
+  await h.finish();assert.equal(h.run().status,'complete');
+  assert.deepEqual(h.opens,[A+'/903/101',A+'/902/101',B+'/901/101']);
+  assert.equal(h.run().issues.filter(x=>x.expired).length,2);
+});
+test('Stop during global scan cannot open the selected lesson',async()=>{
+  const h=queue({startAt,courses:{[A]:[lesson()],[B]:[lesson()]}});
+  await h.until(()=>h.run().plan.rows[0]?.state==='ready');
+  h.stop();await h.finish();assert.deepEqual(h.opens,[]);assert.equal(h.run().status,'stopped');
+});
+test('single course mode retains the list order',async()=>{
+  const h=queue({startAt,courses:{[A]:[dated('901','12월 31일'),dated('902','12월 28일')]},action:()=> 'play'});
+  await h.finish();assert.deepEqual(h.opens,[A+'/901/101',A+'/902/101']);
+});
+
+for(const outcome of ['late','missing']){
+  test('a partial course list cannot silently drop the global winner, '+outcome,async()=>{
+    let reads=0;
+    const h=queue({startAt,courses:{[A]:[dated('901','12월 28일'),dated('902','12월 31일')],[B]:[dated('901','12월 30일')]},
+      action:()=> 'play',readCourse:p=>{
+        if(p.courseKey===A&&++reads>1&&(outcome==='missing'||reads<5))p.lessons.shift();
+        return p;
+      }});
+    await h.finish();
+    assert.deepEqual(h.opens,outcome==='late'?[A+'/901/101',B+'/901/101',A+'/902/101']:[B+'/901/101',A+'/902/101']);
+    assert.equal(h.run().status,outcome==='late'?'complete':'partial');
+    assert.equal(h.run().issues.filter(x=>x.missing).length,outcome==='late'?0:1);
+  });
+}
+test('repeated changes of the next deadline cannot cause an endless course switch',async()=>{
+  let day=1;
+  const h=queue({startAt,courses:{[A]:[lesson()],[B]:[lesson()]},action:()=> 'play',readCourse:p=>{
+    p.lessons[0].deadline='2027-01-'+(day++);return p;
+  }});
+  await h.finish();
+  assert.equal(h.run().status,'error');assert.deepEqual(h.opens,[]);assert.ok(h.visits.length<22);
+});
+test('all lessons expired or already completed finishes without opening any course player',async()=>{
+  const h=queue({startAt,courses:{[A]:[dated('901','12월 27일 오후 1:00')],[B]:[dated('901','1월 2일',{done:['101']})]},action:()=> 'play'});
+  await h.finish();
+  assert.equal(h.run().status,'complete');assert.deepEqual(h.opens,[]);assert.equal(h.run().issues.length,1);
+});
+test('global detail expires while a device prompt is waiting, with no further click',async()=>{
+  const h=queue({startAt,courses:{[A]:[dated('901','12월 27일 오후 11:01')],[B]:[dated('901','1월 1일')]},
+    action:(_u,_n,k)=>k===A?'device':'play'});
+  await h.first();await h.advance(70000);await h.finish();
+  assert.deepEqual(h.opens,[A+'/901/101',B+'/901/101']);assert.deepEqual(h.saved,[B+'/901/101']);
+  assert.equal(h.run().issues.filter(x=>x.expired).length,1);
 });

@@ -131,6 +131,7 @@ function kySetupUI(){
   listen('kyungnam-queue-settings',(_key,_old,prefs)=>{kySetLang(prefs?.lang);kySyncWake();kyRenderSafe();});
   listen(KY_CONFIRM,()=>kyRenderSafe());
   listen(KY_TRACE,()=>{try{kyRenderTrace();}catch{}});
+  listen(KY_HOLD,()=>{if(kyOwn(kyLoad().run))kyAdvance();kyRenderSafe();});
   listen(KY_STOP,()=>{if(kyOwn(kyLoad().run))kyAdvance();});
   listen(KY_STORE,()=>{
     const live=kyLoad().run;
